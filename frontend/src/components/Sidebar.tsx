@@ -172,26 +172,52 @@ export const Sidebar: React.FC = () => {
       <aside
         aria-label="Navigation Sidebar"
         className={`spatial-glass-nav fixed inset-y-0 left-0 z-[100] border-r border-border-default flex flex-col overflow-hidden select-none transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] md:static ${
-          sidebarCollapsed ? 'md:w-16 md:min-w-[64px]' : 'md:w-[240px] md:min-w-[240px]'
-        } ${mobileMenuOpen ? 'translate-x-0 w-[240px] shadow-elevated' : '-translate-x-full md:translate-x-0'}`}
+          sidebarCollapsed ? 'md:w-16 md:min-w-[64px]' : 'md:w-[250px] md:min-w-[250px]'
+        } ${mobileMenuOpen ? 'translate-x-0 w-[250px] shadow-elevated' : '-translate-x-full md:translate-x-0'}`}
       >
         <div className={`h-[68px] border-b border-border-default flex items-center px-3.5 shrink-0 ${
-          sidebarCollapsed ? 'justify-center' : 'justify-between'
+          sidebarCollapsed && !mobileMenuOpen ? 'justify-center' : 'justify-between'
         }`}>
           {(!sidebarCollapsed || mobileMenuOpen) ? (
-            <div className="flex items-center gap-2 overflow-hidden">
-              <span className="w-2 h-2 rounded-full bg-online shrink-0" />
-              <span className="text-[10px] font-bold text-txt-muted uppercase tracking-[0.14em] truncate">Sentry Rail</span>
-            </div>
-          ) : null}
-          <button
-            onClick={toggleSidebar}
-            aria-label={sidebarCollapsed ? 'Expand navigation sidebar' : 'Collapse navigation sidebar'}
-            title={sidebarCollapsed ? 'Expand navigation sidebar' : 'Collapse navigation sidebar'}
-            className="hidden md:flex p-1.5 rounded-lg text-txt-muted hover:text-primary hover:bg-primary-surface/70 transition-colors cursor-pointer"
-          >
-            <i className={`ti ${sidebarCollapsed ? 'ti-layout-sidebar-left-expand' : 'ti-layout-sidebar-left-collapse'} text-sm`} />
-          </button>
+            <>
+              <div
+                onClick={() => goToPage('dashboard')}
+                className="flex items-center gap-2.5 min-w-0 cursor-pointer group flex-1 mr-2"
+                title="BorderGuard AI — Command Overview"
+              >
+                <div className="w-[36px] h-[36px] rounded-[10px] flex items-center justify-center font-black text-sm text-primary-text bg-primary brand-mark font-display shrink-0 shadow-sm transition-transform group-hover:scale-105">
+                  <i className="ti ti-shield-check text-lg" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="font-extrabold text-[14.5px] tracking-tight leading-none text-txt-primary font-display flex items-center gap-1.5">
+                    <span className="truncate">BorderGuard</span>
+                    <span className="text-[9px] px-1 py-0.5 rounded bg-primary-surface text-primary font-bold">AI</span>
+                  </div>
+                  <div className="text-[9px] tracking-[0.08em] uppercase text-txt-muted font-semibold mt-1 leading-none truncate">
+                    Autonomous Defense
+                  </div>
+                </div>
+              </div>
+              <button
+                onClick={toggleSidebar}
+                aria-label="Collapse navigation sidebar"
+                title="Collapse sidebar"
+                className="hidden md:flex p-1.5 rounded-lg text-txt-muted hover:text-primary hover:bg-primary-surface/70 transition-colors cursor-pointer shrink-0"
+              >
+                <i className="ti ti-layout-sidebar-left-collapse text-base" />
+              </button>
+            </>
+          ) : (
+            <button
+              onClick={toggleSidebar}
+              aria-label="Expand navigation sidebar"
+              title="Expand sidebar (BorderGuard AI)"
+              className="w-[38px] h-[38px] rounded-[10px] flex items-center justify-center font-black text-sm text-primary-text bg-primary brand-mark font-display shrink-0 shadow-sm transition-all hover:scale-105 cursor-pointer group"
+            >
+              <i className="ti ti-shield-check text-lg group-hover:hidden" />
+              <i className="ti ti-layout-sidebar-left-expand text-lg hidden group-hover:block" />
+            </button>
+          )}
         </div>
 
         <div className="flex-1 py-3 px-2.5 overflow-y-auto space-y-4">

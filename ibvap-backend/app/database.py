@@ -4,6 +4,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, event, inspect as sqlalchemy_inspect, text
 from sqlalchemy.orm import sessionmaker, declarative_base
+from sqlalchemy.pool import NullPool
 
 _BACKEND_ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
 if _BACKEND_ENV_PATH.exists():
@@ -31,6 +32,8 @@ def _normalize_database_url(raw_url: str) -> str:
                     password = password.replace("@", "%40")
                 userinfo = f"{user}:{password}"
             authority = f"{userinfo}@{hostport}"
+        if ".pooler.supabase.com:5432" in authority.lower():
+            authority = authority.replace(":5432", ":6543")
         if (".supabase.co" in authority.lower() or ".pooler.supabase.com" in authority.lower()) and "sslmode=" not in path_part.lower():
             sep = "&" if "?" in path_part else "?"
             path_part = f"{path_part}{sep}sslmode=require"
@@ -44,6 +47,12 @@ DATABASE_URL = _normalize_database_url(os.getenv("DATABASE_URL", "sqlite:///./ib
 
 if DATABASE_URL.startswith("sqlite"):
     engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False, "timeout": 15})
+elif ".pooler.supabase.com" in DATABASE_URL or ":6543" in DATABASE_URL:
+    engine = create_engine(
+        DATABASE_URL,
+        connect_args={"connect_timeout": 10},
+        poolclass=NullPool,
+    )
 else:
     engine = create_engine(
         DATABASE_URL,

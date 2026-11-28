@@ -1374,7 +1374,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setCurrentPage(page);
     setMobileMenuOpen(false);
     if (typeof window !== 'undefined') {
-      const targetPath = page === 'dashboard' ? '/' : `/${page}`;
+      const targetPath = `/${page}`;
       if (window.location.pathname !== targetPath) {
         window.history.pushState({ page }, '', targetPath);
       }

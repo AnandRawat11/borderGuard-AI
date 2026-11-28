@@ -2,8 +2,28 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { SpatialOverlay } from './Spatial/MotionPrimitives';
 
+const PAGE_META: Record<string, { section: string; label: string; icon: string }> = {
+  dashboard: { section: 'Workspace', label: 'Command Overview', icon: 'ti-layout-dashboard' },
+  monitor: { section: 'Surveillance', label: 'Live Monitor', icon: 'ti-video' },
+  camgrid: { section: 'Surveillance', label: 'Camera Feeds', icon: 'ti-device-cctv' },
+  alerts: { section: 'Surveillance', label: 'Alert Feed', icon: 'ti-bell-ringing' },
+  vault: { section: 'Workspace', label: 'Evidence Vault', icon: 'ti-archive' },
+  analytics: { section: 'Workspace', label: 'Event Timeline', icon: 'ti-history' },
+  models: { section: 'System', label: 'Audit & Access', icon: 'ti-shield-lock' },
+  watchlist: { section: 'System', label: 'Watchlist References', icon: 'ti-fingerprint' },
+  features: { section: 'System', label: 'Feature Controls', icon: 'ti-adjustments-horizontal' },
+  'cam-config': { section: 'System', label: 'Settings', icon: 'ti-settings' },
+  'dashboard-settings': { section: 'System', label: 'Dashboard Config', icon: 'ti-adjustments' },
+  'ai-investigation': { section: 'Intelligence', label: 'Incident Investigation', icon: 'ti-brain' },
+  'ai-briefing': { section: 'Intelligence', label: 'Surveillance Briefing', icon: 'ti-file-report' },
+  contact: { section: 'Support', label: 'Tactical Support', icon: 'ti-headset' },
+  privacy: { section: 'Legal', label: 'Privacy Protocol', icon: 'ti-shield-lock' },
+  terms: { section: 'Legal', label: 'Security Charter', icon: 'ti-file-text' },
+};
+
 export const Topbar: React.FC = () => {
   const {
+    currentPage,
     goToPage,
     alerts,
     armed,
@@ -26,7 +46,7 @@ export const Topbar: React.FC = () => {
 
   const [timeStr, setTimeStr] = useState<string>('--:--:--');
   const [notificationsOpen, setNotificationsOpen] = useState<boolean>(false);
-  const [profileOpen, setProfileOpen] = useState<boolean>(false);
+  const [profileOpen, setProfileOpen] = useState<boolean>(() => window.location.hash === '#sign-in');
   const [authMode, setAuthMode] = useState<'signin' | 'register'>('signin');
   const [loginUsername, setLoginUsername] = useState<string>('');
   const [loginEmail, setLoginEmail] = useState<string>('');
@@ -98,32 +118,34 @@ export const Topbar: React.FC = () => {
     }
   };
 
+  const currentMeta = PAGE_META[currentPage] || { section: 'Operations', label: 'Command Console', icon: 'ti-layout-dashboard' };
+
   return (
     <header className="h-[68px] shrink-0 topbar spatial-glass-nav text-txt-primary flex items-center px-2 sm:px-4 lg:px-7 gap-1 sm:gap-2 lg:gap-5 select-none z-30 relative border-b border-border-default">
-      {/* Mobile Drawer Button */}
-      <button
-        onClick={toggleMobileMenu}
-        className="md:hidden p-1.5 rounded-[10px] text-txt-secondary hover:text-primary hover:bg-primary-surface/70 transition-colors cursor-pointer"
-        aria-label="Open mobile navigation"
-      >
-        <i className="ti ti-menu-2 text-xl" />
-      </button>
-
-      {/* Brand Logo & Name */}
-      <div
-        onClick={() => goToPage('dashboard')}
-        className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 lg:min-w-[210px] cursor-pointer"
-      >
-        <div className="w-[38px] h-[38px] rounded-[10px] flex items-center justify-center font-black text-sm text-primary-text bg-primary brand-mark font-display shrink-0">
-          IB
+      {/* Mobile Drawer Button & Brand */}
+      <div className="flex md:hidden items-center gap-2">
+        <button
+          onClick={toggleMobileMenu}
+          className="p-1.5 rounded-[10px] text-txt-secondary hover:text-primary hover:bg-primary-surface/70 transition-colors cursor-pointer"
+          aria-label="Open mobile navigation"
+        >
+          <i className="ti ti-menu-2 text-xl" />
+        </button>
+        <div onClick={() => goToPage('dashboard')} className="flex items-center gap-1.5 cursor-pointer">
+          <div className="w-7 h-7 rounded-[8px] flex items-center justify-center font-black text-xs text-primary-text bg-primary brand-mark font-display shrink-0 shadow-sm">
+            <i className="ti ti-shield-check text-sm" />
+          </div>
+          <span className="font-extrabold text-sm text-txt-primary font-display">BorderGuard AI</span>
         </div>
-        <div className="min-w-0">
-          <div className="font-extrabold text-[15px] tracking-wider leading-none text-txt-primary font-display">
-            IBVAP
-          </div>
-          <div className="brand-caption text-[9px] tracking-[0.11em] uppercase text-txt-muted font-semibold mt-1 leading-none">
-            INTELLIGENT BORDER VIDEO ANALYTICS
-          </div>
+      </div>
+
+      {/* Desktop Context Breadcrumbs */}
+      <div className="hidden md:flex items-center gap-2 text-xs text-txt-muted select-none">
+        <span className="font-medium text-txt-muted/75">{currentMeta.section}</span>
+        <span className="text-txt-muted/40 text-[10px]">/</span>
+        <div className="flex items-center gap-1.5 font-bold text-txt-primary">
+          <i className={`ti ${currentMeta.icon} text-primary text-sm`} />
+          <span>{currentMeta.label}</span>
         </div>
       </div>
 
@@ -141,11 +163,10 @@ export const Topbar: React.FC = () => {
         <button
           onClick={toggleArmed}
           aria-label={armed ? "Disarm system" : "Arm system"}
-          className={`flex items-center gap-1.5 px-3 py-1 rounded-[10px] text-xs font-bold transition-all border ${
-            armed
-              ? 'bg-status-success-surface/90 text-status-success border-status-success-border'
-              : 'bg-status-warning-surface/90 text-status-warning border-status-warning-border'
-          }`}
+          className={`flex items-center gap-1.5 px-3 py-1 rounded-[10px] text-xs font-bold transition-all border ${armed
+            ? 'bg-status-success-surface/90 text-status-success border-status-success-border'
+            : 'bg-status-warning-surface/90 text-status-warning border-status-warning-border'
+            }`}
         >
           <span className={`w-1.5 h-1.5 rounded-full ${armed ? 'bg-online' : 'bg-amber-400'}`} />
           <span>{armed ? 'Armed' : 'Standby'}</span>
@@ -166,9 +187,8 @@ export const Topbar: React.FC = () => {
         {/* Sound Toggle */}
         <button
           onClick={toggleSound}
-          className={`p-2 rounded-[10px] hover:bg-primary-surface/70 transition-colors cursor-pointer ${
-            soundEnabled ? 'text-primary' : 'text-txt-muted'
-          }`}
+          className={`p-2 rounded-[10px] hover:bg-primary-surface/70 transition-colors cursor-pointer ${soundEnabled ? 'text-primary' : 'text-txt-muted'
+            }`}
           title={soundEnabled ? 'Sound Enabled' : 'Sound Muted'}
           aria-label="Toggle Sound Alerts"
         >
@@ -283,9 +303,8 @@ export const Topbar: React.FC = () => {
                             await switchRoleDemo(role);
                             setProfileOpen(false);
                           }}
-                          className={`w-full px-3 py-1.5 text-left capitalize flex items-center justify-between hover:bg-primary-surface/45 transition-colors ${
-                            currentUser.role === role ? 'font-bold text-primary' : 'text-txt-secondary'
-                          }`}
+                          className={`w-full px-3 py-1.5 text-left capitalize flex items-center justify-between hover:bg-primary-surface/45 transition-colors ${currentUser.role === role ? 'font-bold text-primary' : 'text-txt-secondary'
+                            }`}
                         >
                           <span>{role}</span>
                           {currentUser.role === role && <span className="text-primary font-bold"><i className="ti ti-check" aria-hidden="true" /></span>}
