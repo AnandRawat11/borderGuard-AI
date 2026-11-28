@@ -175,7 +175,7 @@ export const Sidebar: React.FC = () => {
           sidebarCollapsed ? 'md:w-16 md:min-w-[64px]' : 'md:w-[240px] md:min-w-[240px]'
         } ${mobileMenuOpen ? 'translate-x-0 w-[240px] shadow-elevated' : '-translate-x-full md:translate-x-0'}`}
       >
-        <div className={`h-11 border-b border-border-subtle flex items-center px-3 shrink-0 ${
+        <div className={`h-[68px] border-b border-border-default flex items-center px-3.5 shrink-0 ${
           sidebarCollapsed ? 'justify-center' : 'justify-between'
         }`}>
           {(!sidebarCollapsed || mobileMenuOpen) ? (

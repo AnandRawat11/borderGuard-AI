@@ -19,7 +19,6 @@ export const Topbar: React.FC = () => {
     soundEnabled,
     toggleSound,
     sidebarCollapsed,
-    toggleSidebar,
     login,
     register,
     logout
@@ -108,16 +107,6 @@ export const Topbar: React.FC = () => {
         aria-label="Open mobile navigation"
       >
         <i className="ti ti-menu-2 text-xl" />
-      </button>
-
-      {/* Desktop Sidebar Rail Collapse Toggle */}
-      <button
-        onClick={toggleSidebar}
-        className="hidden md:flex p-1.5 rounded-[10px] text-txt-secondary hover:text-primary hover:bg-primary-surface/70 transition-colors cursor-pointer shrink-0"
-        title={sidebarCollapsed ? "Expand sidebar rail" : "Collapse sidebar rail"}
-        aria-label={sidebarCollapsed ? "Expand sidebar rail" : "Collapse sidebar rail"}
-      >
-        <i className={`ti ${sidebarCollapsed ? 'ti-layout-sidebar-left-expand' : 'ti-layout-sidebar-left-collapse'} text-lg`} />
       </button>
 
       {/* Brand Logo & Name */}

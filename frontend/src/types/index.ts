@@ -5,7 +5,7 @@ export type AlertProvenance = 'detector' | 'simulation';
 export type PageId = 'dashboard' | 'monitor' | 'camgrid' | 'alerts' | 'vault' | 'analytics' | 'models' | 'cam-config' | 'fence-config' | 'watchlist' | 'features' | 'contact' | 'privacy' | 'terms' | 'not-found' | 'ai-investigation' | 'ai-briefing' | 'dashboard-settings';
 
 
-export type CameraSourceType = 'rtsp' | 'webcam' | 'file' | 'simulation';
+export type CameraSourceType = 'rtsp' | 'webcam' | 'file' | 'simulation' | 'fixture';
 
 export interface Camera {
   id: string;
