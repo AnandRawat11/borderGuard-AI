@@ -11,105 +11,130 @@ function useMedia(query: string) {
   return useSyncExternalStore(subscribe, () => window.matchMedia(query).matches, () => false);
 }
 
+const mobileQuery = '(max-width: 850px)';
+
 function ChapterCopy({ index }: { index: number }) {
   const chapter = chapters[index];
   const Heading = index === 0 ? 'h1' : 'h2';
   return <>
     <div className="ib-kicker"><span aria-hidden="true" />{chapter.label}</div>
-    <Heading>{chapter.title[0]}<br />{chapter.title[1]}<em>{chapter.title[2]}</em></Heading>
+    <Heading>{chapter.title[0]}<br />{chapter.title[1].slice(0, -1)}<em>.</em></Heading>
     <p>{chapter.copy}</p>
+    {(index === 0 || index === 3 || index === 4) && <div className="ib-actions">
+      {index !== 3 && <Launch />}
+      {index !== 4 && <a className="ib-button ib-secondary" href="#platform">Explore Platform</a>}
+    </div>}
   </>;
 }
 
-function Actions({ index }: { index: number }) {
-  return <div className="ib-actions">
-    <Launch />
-    {index !== 4 && <a className="ib-button ib-secondary" href="#platform">Explore Platform</a>}
-  </div>;
+// The stills also serve as an independent fallback while a new seek decodes.
+function SceneImage({ index, priority = false }: { index: number; priority?: boolean }) {
+  let src: string, small: string;
+  if (index === 0 || index === 4) {
+    const name = index === 0 ? 'camera' : 'ridgeline';
+    src = '/landing/frontier/' + name + '.webp';
+    small = '/landing/frontier/' + name + '-mobile.webp';
+  } else if (index === 3) {
+    src = small = views[0].image;
+  } else {
+    const progress = index === 1 ? .30 : .52;
+    src = frameUrl('desktop', Math.round(progress * (optics.desktop - 1)));
+    small = frameUrl('mobile', Math.round(progress * (optics.mobile - 1)));
+  }
+  const [fallback, setFallback] = useState(false);
+  const [missing, setMissing] = useState(false);
+  const independentStill = index === 2 ? '/landing/optics/processor.webp' : optics.poster;
+  function recover() {
+    if (!fallback && (index === 1 || index === 2)) setFallback(true);
+    else setMissing(true);
+  }
+  return <picture className={'ib-scene-image ib-image-' + index} data-missing={missing || undefined}>
+    {missing ? <span className="ib-art-unavailable">Illustration unavailable</span> : <>
+      {!fallback && <source media={mobileQuery} srcSet={small} />}
+      <img src={fallback ? independentStill : src} alt="" loading={priority ? 'eager' : 'lazy'} {...(priority ? { fetchpriority: 'high' } : {})}
+        decoding="async" onError={recover} />
+    </>}
+  </picture>;
 }
 
-function Still({ index }: { index: number }) {
-  const [missing, setMissing] = useState(false);
-  const src = index === 3 ? views[0].image : frameUrl('mobile', Math.round([0, .30, .52, .70, 1][index] * (optics.mobile - 1)));
-  if (missing) return <div className="ib-static-fallback ib-still" aria-hidden="true"><div className="ib-fallback-optic"><span /></div></div>;
-  return <img className={index === 3 ? 'ib-still ib-still-ui' : 'ib-still'} src={src} alt="" onError={() => setMissing(true)} loading={index === 0 ? 'eager' : 'lazy'} width="500" height="500" />;
+function StaticStory() {
+  return <section className="ib-static-story" id="experience" aria-label="BorderGuard AI chapters">
+    {chapters.map((chapter, i) => <article className="ib-static-chapter" key={chapter.name}>
+      <div className="ib-wrap ib-static-content"><ChapterCopy index={i} /></div>
+      <figure className="ib-static-visual" aria-label={chapter.graphic}>
+        <SceneImage index={i} priority={i === 0} />
+        <figcaption className="ib-optic-caption">{chapter.detail}</figcaption>
+      </figure>
+    </article>)}
+  </section>;
 }
 
 export function Cinema() {
   const host = useRef<HTMLElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
-  const [current, setCurrent] = useState(0);
   const [failed, setFailed] = useState(false);
-  const reduce = useMedia('(prefers-reduced-motion: reduce), (max-height: 530px), (max-width: 650px) and (max-height: 680px)');
-  const mobile = useMedia('(max-width: 850px)');
+  const reduce = useMedia('(prefers-reduced-motion: reduce), (max-height: 530px), (max-width: 650px) and (max-height: 690px)');
+  const mobile = useMedia(mobileQuery);
   const isStatic = reduce || failed;
   useEffect(() => {
     if (isStatic || !host.current || !canvas.current) return;
     let disposed = false;
     let teardown: (() => void) | undefined;
     import('./cinemaMotion').then(({ attachCinema }) => {
-      if (!disposed && host.current && canvas.current) teardown = attachCinema(host.current, canvas.current, mobile ? 'mobile' : 'desktop', setCurrent);
+      if (!disposed && host.current && canvas.current) teardown = attachCinema(host.current, canvas.current, mobile ? 'mobile' : 'desktop');
     }).catch(() => { if (!disposed) setFailed(true); });
     return () => { disposed = true; teardown?.(); };
   }, [mobile, isStatic]);
 
   function jump(index: number) {
-    if (!host.current) return;
-    if (index >= chapters.length) { document.getElementById('workflow')?.scrollIntoView(); return; }
-    const stage = host.current.querySelector<HTMLElement>('.ib-stage')!;
-    const start = window.scrollY + host.current.getBoundingClientRect().top - parseFloat(getComputedStyle(stage).top);
-    const progress = index === 0 ? 0 : (index + .42) / chapters.length;
-    window.scrollTo({ top: start + (host.current.offsetHeight - stage.offsetHeight) * progress, behavior: 'instant' });
+    const section = host.current;
+    if (!section) return;
+    if (index >= chapters.length) {
+      document.getElementById('workflow')?.scrollIntoView({ behavior: 'instant' });
+      return;
+    }
+    const stage = section.querySelector<HTMLElement>('.ib-stage')!;
+    const start = window.scrollY + section.getBoundingClientRect().top - parseFloat(getComputedStyle(stage).top);
+    const progress = index === 0 ? 0 : (index + .43) / chapters.length;
+    window.scrollTo({ top: start + (section.offsetHeight - stage.offsetHeight) * progress, behavior: 'instant' });
   }
 
-  if (isStatic) return <section className="ib-static-story" id="experience" aria-label="The five chapters of IBVAP">
-    {chapters.map((chapter, i) => <article className="ib-wrap ib-static-chapter" key={chapter.name}>
-      <div><ChapterCopy index={i} />{(i === 0 || i === 4) && <Actions index={i} />}</div><Still index={i} />
-    </article>)}
-  </section>;
+  if (isStatic) return <StaticStory />;
 
-  return <section ref={host} className="ib-story" id="experience" aria-label="IBVAP cinematic experience">
+  return <section ref={host} className="ib-story" id="experience" aria-label="BorderGuard AI cinematic experience" data-chapter="0">
     <div className="ib-stage">
-      <div className="ib-wrap ib-stage-layout">
-        <div className="ib-copy-area">
-          {chapters.map((chapter, i) => <div className="ib-chapter" key={chapter.name} aria-hidden={i !== current}>
-            <ChapterCopy index={i} />
-          </div>)}
-          <Actions index={current} />
-        </div>
-        <figure className="ib-visual" aria-label={chapters[current].graphic}
-          onPointerMove={event => {
-            if (event.pointerType !== 'mouse') return;
-            const node = event.currentTarget;
-            const rect = node.getBoundingClientRect();
-            node.style.setProperty('--ib-tilt-x', `${((event.clientX - rect.left) / rect.width - .5) * 5}deg`);
-            node.style.setProperty('--ib-tilt-y', `${(.5 - (event.clientY - rect.top) / rect.height) * 4}deg`);
-          }}
-          onPointerLeave={event => { event.currentTarget.style.removeProperty('--ib-tilt-x'); event.currentTarget.style.removeProperty('--ib-tilt-y'); }}>
-          <div className="ib-artwork">
-            <div className="ib-model">
-              <div className="ib-fallback-optic" aria-hidden="true"><span /></div>
-              <picture><source media="(max-width:850px)" srcSet={frameUrl('mobile', 0)} /><img className="ib-poster" src={optics.poster} alt="" width="1024" height="1024"
-                onError={event => { event.currentTarget.previousElementSibling?.removeAttribute('srcset'); }}
-                onLoad={event => event.currentTarget.closest('.ib-model')?.setAttribute('data-poster', '')} /></picture>
-              <canvas ref={canvas} className="ib-frames" aria-hidden="true" />
-            </div>
-            <img className="ib-cinema-preview" src={views[0].image} width="1440" height="900" alt="" loading="lazy" />
-          </div>
-          <figcaption className="ib-optic-caption" aria-hidden="true"><i />{chapters[current].detail}</figcaption>
+      <div className="ib-cinema-field">
+        <figure className="ib-visual" aria-label={chapters[0].graphic}>
+          <div className="ib-scene ib-frontier"><SceneImage index={0} priority /></div>
+          <div className="ib-scene ib-optical"><div className="ib-model">
+            <SceneImage index={1} /><SceneImage index={2} />
+            <canvas ref={canvas} className="ib-frames" aria-hidden="true" />
+          </div></div>
+          <div className="ib-scene ib-workspace-scene"><SceneImage index={3} /></div>
+          <div className="ib-scene ib-ridgeline"><SceneImage index={4} /></div>
+          <figcaption className="ib-optic-caption">{chapters[0].detail}</figcaption>
         </figure>
+        <div className="ib-wrap ib-stage-layout">
+          <div className="ib-copy-area">{chapters.map((chapter, i) => <div className="ib-chapter" key={chapter.name} hidden={i !== 0} aria-hidden={i !== 0}>
+            <ChapterCopy index={i} />
+          </div>)}</div>
+        </div>
       </div>
-      <div className="ib-wrap ib-story-controls">
-        <div className="ib-story-position"><button type="button" onClick={() => jump(current + 1)}><span className="ib-scroll-symbol" aria-hidden="true" />Scroll to explore</button>
-          <span aria-label={`Chapter ${current + 1} of 5`}><b>0{current + 1}</b> / 05</span></div>
+      <div className="ib-cinema-footer"><div className="ib-wrap ib-story-controls">
+        <div className="ib-story-position">
+          <button type="button" className="ib-next-chapter" onClick={() => jump(Number(host.current?.dataset.chapter ?? 0) + 1)}>
+            <span className="ib-scroll-symbol" aria-hidden="true" /><span>Scroll to explore</span>
+          </button>
+          <span className="ib-chapter-count" aria-label="Chapter 1 of 5"><b>01</b> / 05</span>
+        </div>
         <nav className="ib-rail" aria-label="Cinematic chapters">
-          {chapters.map((chapter, i) => <button type="button" key={chapter.name} aria-current={i === current ? 'step' : undefined}
-            aria-label={`Chapter ${i + 1}, ${chapter.name}`} onClick={() => jump(i)}>
+          {chapters.map((chapter, i) => <button type="button" key={chapter.name} aria-current={i === 0 ? 'step' : undefined}
+            aria-label={'Chapter ' + (i + 1) + ', ' + chapter.name} onClick={() => jump(i)}>
             <span className="ib-segment"><i className="ib-segment-fill" /></span>
-            <span className="ib-rail-label"><small>0{i + 1}</small>{chapter.name}</span>
+            <span className="ib-rail-label"><small>0{i + 1}</small><span>{chapter.name}</span></span>
           </button>)}
         </nav>
-      </div>
+      </div></div>
     </div>
   </section>;
 }

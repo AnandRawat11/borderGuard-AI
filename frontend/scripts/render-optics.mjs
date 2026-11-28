@@ -1,5 +1,5 @@
 /**
- * Offline software renderer for the original IBVAP optical assembly.
+ * Offline software renderer for the BorderGuard AI optical assembly.
  * Projection, brushed rings, lens elements, bevelled wafers, studio lights and
  * camera choreography are local to this file. The browser only decodes WebP.
  * Use render-optics.py to resize, encode and verify output.
@@ -24,7 +24,7 @@ function studio(x, y, z) {
   const soft = (v, width) => smooth(0.5 + v / width);
   const strip = (v, center, width, edge) => soft(width - Math.abs(v - center), edge);
   const ceiling = soft(y + 0.12, .65);
-  const base = rgb([.64, .62, .73], [.94, .945, .985], ceiling);
+  const base = rgb([.59, .62, .66], [.95, .955, .97], ceiling);
   const longitude = Math.atan2(x, z);
   const flag = strip(longitude + y * .64, -1.25, .46, .12) * (.38 + .54 * soft(y + .48, .22));
   const cove = strip(y + .12 * x, -.32, .085, .13);
@@ -44,12 +44,12 @@ const materials = {
   dark: {color: [.32, .31, .43], metal: .83},
   graphite: {color: [.155, .14, .23], metal: .68},
   seam: {color: [.09, .08, .155], metal: .55},
-  alloy: {color: [.60, .55, .85], metal: .85},
-  foil: {color: [.67, .52, .95], metal: .93},
-  chip: {color: [.34, .24, .63], metal: .72},
+  alloy: {color: [.69, .72, .76], metal: .85},
+  foil: {color: [.72, .75, .82], metal: .93},
+  chip: {color: [.32, .33, .40], metal: .72},
   ceramic: {color: [.87, .86, .94], metal: .44},
-  crystal: {color: [.74, .69, .98], glass: .43},
-  edge: {color: [.62, .51, .94], glass: .76},
+  crystal: {color: [.80, .84, .93], glass: .36},
+  edge: {color: [.65, .71, .83], glass: .68},
   clear: {color: [.87, .89, 1], glass: .30},
   lens: {color: [.14, .10, .37], optical: true},
 };
@@ -140,8 +140,8 @@ function model(p) {
   wafer(.99, -.32 + spread * .19, .19, 'crystal', 'edge');
   wafer(.919, -.18 + spread * .37, .045, 'clear', 'crystal', reveal * .16);
 
-  const optics = 1 - compute * .74;
-  const upper = .17 + compute * 1.38;
+  const optics = 1 - compute;
+  const upper = .17 + compute * (1 - compute) * 1.38;
   const printed = {vertices: [], triangles: []};
   function trace(a, b, width, material, transform) {
     const [dx,dy] = unit(b[0] - a[0], b[1] - a[1], 0);
@@ -152,9 +152,9 @@ function model(p) {
     }
     printed.triangles.push([start,start+1,start+2],[start,start+2,start+3]);
   }
-  // Photolithography on the middle wafer, visible through the clear cover.
-  const traceZ = -.45 - spread * .34 + .078;
-  const waferPlane = (x,y) => [x - reveal*.12,y,traceZ];
+  // The top substrate carries the traces and die into view as the lens recedes.
+  const traceZ = -.18 + spread * .37 + .046;
+  const waferPlane = (x,y) => [x + reveal*.16,y,traceZ];
   for (const sign of [-1,1]) {
     for(let lane=0;lane<6;lane++){
       const path=[[sign*(.29+lane*.062),-.48],[sign*(.29+lane*.062),-.77-lane*.028],[sign*(.52+lane*.062),-1-lane*.028],[sign*(.52+lane*.062),-1.17+lane*.035]];
@@ -165,8 +165,14 @@ function model(p) {
     }
   }
   if(compute>.01){
-    const die=.52*compute;
-    sweep(profileShape(1), [[.001,0],[die,0],[die,.036],[die*.95,.06],[.001,.06]], ['chip','silver','foil','chip'], {dz:traceZ});
+    const die=.51*compute, height=.11*compute;
+    sweep(profileShape(1), [[.001,0],[die,0],[die,height*.55],[die*.94,height],[.001,height]], ['chip','silver','foil','chip'], {dx:reveal*.16,dz:traceZ});
+    const surface=(x,y)=>[(x*compute)+reveal*.16,y*compute,traceZ+height+.001];
+    for(const y of [-.32, -.16, 0, .16, .32]){
+      trace([-.42,y],[.10,y],.009,'machined',surface);
+      trace([.22,y],[.43,y],.009,'foil',surface);
+    }
+    trace([.16,-.41],[.16,.41],.013,'silver',surface);
   }
   function lensPart(profile, names, z, options = {}) {
     sweep(circle, profile, names, {size: optics, dz: upper + z, dy: .055 + reveal * .22, ...options});
@@ -183,7 +189,7 @@ function model(p) {
   const engraved = {vertices: [], triangles: []};
   for (let i = 0; i < 80; i++) {
     const a = i * turn / 80, wide = i % 5 === 0 ? .006 : .0037;
-    if(a>3.83 && a<5.6)continue;
+    if(a>4.36 && a<5.08)continue;
     const r0 = i % 5 === 0 ? .960 : .984, r1 = 1.008;
     const start = engraved.vertices.length;
     for (const [r, theta] of [[r0,a-wide],[r1,a-wide],[r1,a+wide],[r0,a+wide]]) {
@@ -197,15 +203,13 @@ function model(p) {
   // texture. The inscription stays on the same surface in the exploded view.
   const glyphs = {
     I: [[[0,0],[.55,0]],[[.275,0],[.275,1]],[[0,1],[.55,1]]],
-    B: [[[0,0],[0,1],[.49,1],[.64,.82],[.64,.60],[.46,.50],[0,.50]],[[.46,.50],[.66,.39],[.66,.15],[.50,0],[0,0]]],
-    V: [[[0,1],[.36,0],[.72,1]]], A: [[[0,0],[.35,1],[.7,0]],[[.14,.38],[.56,.38]]],
     P: [[[0,0],[0,1],[.49,1],[.66,.84],[.66,.63],[.49,.48],[0,.48]]],
     O: [[[.13,0],[.54,0],[.68,.17],[.68,.83],[.54,1],[.13,1],[0,.83],[0,.17],[.13,0]]],
     T: [[[0,1],[.74,1]],[[.37,1],[.37,0]]],
     C: [[[.65,.80],[.51,1],[.14,1],[0,.83],[0,.16],[.14,0],[.51,0],[.65,.17]]],
     S: [[[.64,.87],[.51,1],[.14,1],[0,.85],[0,.65],[.15,.52],[.51,.48],[.65,.33],[.65,.15],[.51,0],[.13,0],[0,.16]]],
   };
-  const mark = 'IBVAP  OPTICS';
+  const mark = 'OPTICS';
   for(let i=0;i<mark.length;i++){
     const glyph=glyphs[mark[i]];
     if(!glyph)continue;

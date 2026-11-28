@@ -15,21 +15,26 @@ export function createFramePlayer(canvas: HTMLCanvasElement, size: FrameSize) {
   let disposed = false;
 
   function paint() {
-    if (!context || !visible || !decoded.size) return;
-    let nearest = -1;
-    for (const key of decoded.keys()) {
-      if (nearest < 0 || Math.abs(key - target) < Math.abs(nearest - target)) nearest = key;
+    if (!context || !visible) return;
+    const image = decoded.get(target);
+    // A rapid seek must never flash an unrelated cached chapter. A nearby
+    // displayed frame can bridge decode latency, otherwise use the still.
+    if (!image) {
+      if (Math.abs(drawn - target) > radius || failed.has(target)) {
+        canvas.parentElement?.removeAttribute('data-painted');
+        drawn = -1;
+      }
+      return;
     }
-    if (drawn === nearest) return;
-    const image = decoded.get(nearest)!;
+    if (drawn === target) return;
     context.clearRect(0, 0, canvas.width, canvas.height);
     const scale = Math.min(canvas.width / image.naturalWidth, canvas.height / image.naturalHeight);
     const width = image.naturalWidth * scale;
     const height = image.naturalHeight * scale;
     context.drawImage(image, (canvas.width - width) / 2, (canvas.height - height) / 2, width, height);
-    drawn = nearest;
+    drawn = target;
+    canvas.dataset.frame = String(target);
     canvas.parentElement?.setAttribute('data-painted', '');
-    canvas.style.opacity = '1';
   }
 
   function trim() {
@@ -71,7 +76,7 @@ export function createFramePlayer(canvas: HTMLCanvasElement, size: FrameSize) {
   }
 
   const resize = () => {
-    const resolution = Math.max(1, Math.round(canvas.clientWidth * Math.min(window.devicePixelRatio || 1, 1.5)));
+    const resolution = Math.min(size === 'mobile' ? 480 : 800, Math.max(1, Math.round(canvas.clientWidth * Math.min(window.devicePixelRatio || 1, 1.5))));
     if (canvas.width !== resolution || canvas.height !== resolution) {
       canvas.width = canvas.height = resolution;
       drawn = -1;
@@ -87,10 +92,12 @@ export function createFramePlayer(canvas: HTMLCanvasElement, size: FrameSize) {
       if (next === target) return;
       direction = Math.sign(next - target);
       target = next;
+      canvas.dataset.target = String(next);
       paint();
       schedule();
     },
     show(value: boolean) {
+      if (visible === value) return;
       visible = value;
       if (visible) { paint(); schedule(); }
     },
@@ -104,7 +111,8 @@ export function createFramePlayer(canvas: HTMLCanvasElement, size: FrameSize) {
       loading.clear();
       decoded.clear();
       canvas.parentElement?.removeAttribute('data-painted');
-      canvas.style.opacity = '0';
+      delete canvas.dataset.frame;
+      delete canvas.dataset.target;
       canvas.width = canvas.height = 1;
     },
   };

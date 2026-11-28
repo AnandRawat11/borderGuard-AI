@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { dashboard, navigation, signIn } from './content';
 
 export function Brand() {
-  return <a className="ib-brand" href="#top" aria-label="IBVAP home">
-    <img width="33" height="33" src="/favicon.svg" alt="" />IBVAP
+  return <a className="ib-brand" href="#top" aria-label="BorderGuard AI home">
+    <img width="36" height="36" src="/landing/brandmark.svg" alt="" />
+    <span>BorderGuard <b>AI</b></span>
   </a>;
 }
 
@@ -62,11 +63,12 @@ export function Navigation() {
       <Brand />
       <button type="button" ref={toggle} className="ib-menu-toggle" aria-expanded={open} aria-controls="ib-navigation"
         aria-label={open ? 'Close navigation' : 'Open navigation'} onClick={() => setOpen(!open)}>
-        <i aria-hidden="true" className={`ti ${open ? 'ti-x' : 'ti-menu-2'}`} />
+        <span aria-hidden="true" className="ib-menu-strokes" />
       </button>
       <nav id="ib-navigation" aria-label="Main navigation" data-open={open} onClick={() => setOpen(false)}>
         {navigation.map(link => <a key={link.href} href={link.href} aria-current={current === link.href ? 'location' : undefined}>{link.title}</a>)}
         <a className="ib-mobile-login" href={signIn}>Login</a>
+        <a className="ib-mobile-launch" href={dashboard}>Launch Dashboard</a>
       </nav>
       <div className="ib-nav-actions"><a className="ib-login" href={signIn}>Login</a><Launch small /></div>
     </div>

@@ -1,6 +1,5 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import { frameUrl, optics } from './landing/content';
 
 // Older console history entries used "/" for Overview. Keep them reloadable.
 const publicEntry = ['/', '/index.html'].includes(window.location.pathname)
@@ -15,14 +14,19 @@ if (publicEntry) {
   poster.rel = 'preload';
   poster.as = 'image';
   poster.fetchPriority = 'high';
-  poster.href = matchMedia('(max-width: 850px), (max-height: 530px), (prefers-reduced-motion: reduce)').matches
-    ? frameUrl('mobile', 0) : optics.poster;
+  poster.href = matchMedia('(max-width: 850px)').matches
+    ? '/landing/frontier/camera-mobile.webp' : '/landing/frontier/camera.webp';
   document.head.appendChild(poster);
+} else {
+  document.title = 'IBVAP | Intelligent Border Video Analytics Platform';
+  document.querySelector('link[rel="icon"]')?.setAttribute('href', '/favicon.svg');
+  document.querySelector('meta[name="description"]')?.setAttribute('content',
+    'IBVAP command center for monitoring camera feeds, reviewing security alerts, and inspecting forensic evidence.');
 }
 entries[publicEntry ? 'landing' : 'console']()
   .then(({ default: Page }) => root.render(<React.StrictMode><Page /></React.StrictMode>))
   .catch(() => root.render(<main role="alert">
-    <h1>IBVAP could not load this page.</h1>
+    <h1>{publicEntry ? 'BorderGuard AI' : 'IBVAP'} could not load this page.</h1>
     <button onClick={() => location.reload()}>Try again</button>{' '}
     {publicEntry && <a href="/dashboard">Launch Dashboard</a>}
   </main>));

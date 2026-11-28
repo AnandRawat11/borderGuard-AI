@@ -10,34 +10,34 @@ export const navigation = [
 
 export const chapters = [
   {
-    name: 'Intelligence core', label: 'Spatial intelligence',
-    title: ['Intelligence', 'in every ', 'frame.'],
-    copy: 'Bring existing CCTV feeds, AI-assisted events and digital evidence into one workspace for human review.',
-    detail: 'Optical core', graphic: 'Optical assembly',
+    name: 'The boundary', label: 'Intelligent border surveillance',
+    title: ['Beyond the', 'boundary.'],
+    copy: 'Bring existing CCTV, AI-assisted event review and digital evidence into one workspace for authorized operators.',
+    detail: 'Fictional frontier', graphic: 'A surveillance camera above a fictional mountain frontier.',
   },
   {
     name: 'Intelligent vision', label: 'Intelligent vision',
-    title: ['See beyond', '', 'recording.'],
-    copy: 'Compatible cameras keep capturing video. The platform processes their frames for event review.',
-    detail: 'Lens separation', graphic: 'Exploded optics',
+    title: ['See beyond', 'recording.'],
+    copy: 'Compatible cameras keep capturing video. Each feed can supply frames for analysis and review.',
+    detail: 'Optical assembly', graphic: 'A conceptual exploded view of the camera’s lens and silver optical elements.',
   },
   {
-    name: 'AI processing', label: 'AI processing',
-    title: ['From video', 'to ', 'intelligence.'],
+    name: 'Edge analytics', label: 'Video analytics',
+    title: ['Intelligence', 'at the edge.'],
     copy: 'Video analytics flag candidate events and retain their source for the person reviewing them.',
-    detail: 'Processor layers', graphic: 'Processing stack',
+    detail: 'Processing layers', graphic: 'A conceptual processing stack with a chip between layered wafers.',
   },
   {
-    name: 'Unified platform', label: 'Unified platform',
-    title: ['One intelligent', '', 'workspace.'],
-    copy: 'Move from a camera overview to event review and archived evidence in the existing IBVAP console.',
-    detail: 'Workspace preview', graphic: 'Signed-out workspace',
+    name: 'The workspace', label: 'Unified awareness',
+    title: ['One intelligent', 'workspace.'],
+    copy: 'Move from camera status to event review and archived evidence in the operator workspace.',
+    detail: 'Signed-out demonstration', graphic: 'A signed-out demonstration of the actual surveillance overview, with empty camera and evidence lists.',
   },
   {
-    name: 'Experience IBVAP', label: 'Experience IBVAP',
-    title: ['Experience', '', 'IBVAP.'],
-    copy: 'Open the dashboard to explore the workspace. Sign in for the feeds and records available to your account.',
-    detail: 'Core assembly', graphic: 'Optical assembly',
+    name: 'The frontier', label: 'Human-supervised review',
+    title: ['A smarter', 'frontier.'],
+    copy: 'The evidence stays linked to its source. An authorized reviewer decides what happens next.',
+    detail: 'Fictional ridgeline', graphic: 'An open mountain ridgeline in a fictional frontier landscape.',
   },
 ] as const;
 

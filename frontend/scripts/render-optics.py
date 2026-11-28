@@ -41,8 +41,11 @@ def render_batch(first, last):
             if len(data) != resolution * resolution * 4:
                 raise RuntimeError(f"Incomplete frame {frame}")
             image = np.frombuffer(data, dtype=np.uint8).reshape(resolution, resolution, 4)
-            if frame == 0:
-                save(image, 1024, OUTPUT / "poster.webp", 89)
+            # Independent chapter stills keep the same composition if a seek fails.
+            if frame == 54:
+                save(image, 800, OUTPUT / "poster.webp", 82)
+            elif frame == 93:
+                save(image, 800, OUTPUT / "processor.webp", 82)
             save(image, 800, OUTPUT / "desktop" / f"frame-{frame:03}.webp", 77)
             if frame in SAMPLES:
                 save(image, 480, OUTPUT / "mobile" / f"frame-{SAMPLES[frame]:03}.webp", 77)

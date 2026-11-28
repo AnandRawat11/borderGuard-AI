@@ -28,8 +28,13 @@ for (const [size, count] of [['desktop', 180], ['mobile', 90]]) {
   });
 }
 
-test('the poster and three workspace views ship with the landing page', async () => {
-  for (const filename of ['optics/poster.webp', 'workspace/overview.webp', 'workspace/events.webp', 'workspace/evidence.webp']) {
+test('responsive landscapes, independent chapter stills and workspace views ship with the landing page', async () => {
+  for (const filename of [
+    'frontier/camera.webp', 'frontier/camera-mobile.webp',
+    'frontier/ridgeline.webp', 'frontier/ridgeline-mobile.webp',
+    'optics/poster.webp', 'optics/processor.webp',
+    'workspace/overview.webp', 'workspace/events.webp', 'workspace/evidence.webp',
+  ]) {
     await webp(filename);
   }
 });

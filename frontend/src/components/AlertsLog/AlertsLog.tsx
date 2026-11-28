@@ -8,12 +8,21 @@ import {
 import { AlertState } from '../../types';
 import { ReasonPromptModal } from '../Modals/ReasonPromptModal';
 import { SpatialOverlay, SPATIAL_SPRING } from '../Spatial/MotionPrimitives';
+import { AlertFeedView } from './AlertFeedView';
 
 interface AlertsLogProps {
   mode?: 'alerts' | 'vault';
 }
 
 export const AlertsLog: React.FC<AlertsLogProps> = ({ mode = 'alerts' }) => {
+  if (mode !== 'vault') {
+    return <AlertFeedView />;
+  }
+  return <VaultAlertsLog />;
+};
+
+const VaultAlertsLog: React.FC = () => {
+  const mode = 'vault' as const;
   const {
     alerts,
     cams,
