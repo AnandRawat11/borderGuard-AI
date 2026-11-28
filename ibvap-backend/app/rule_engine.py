@@ -1078,9 +1078,44 @@ def evaluate_weapon_threat_sync(
     # Tactical Recommendation enrichment
     try:
         from . import recommendation_service
-        recommendation_service.generate_alert_recommendation(db, alert)
+        recommendation_service.generate_tactical_recommendation(db, alert, None)
     except Exception as ex:
         logger.debug("[RuleEngine] Weapon alert enrichment deferred: %s", ex)
+
+    # Broadcast verified weapon alert over WebSocket
+    out = schemas.AlertOut(
+        id=alert.id,
+        site_id=site_id,
+        type=alert.type,
+        sev=alert.sev,
+        cam_id=alert.cam_id,
+        cam_name=alert.cam_name,
+        location=alert.location,
+        confidence=alert.confidence,
+        track_id=alert.track_id,
+        detail=detail_msg,
+        reviewed=False,
+        state="open",
+        provenance="detector",
+        rule_id="rule-weapon-threat",
+        rule_version="1.0",
+        source_frame_time=last_dt,
+        evidence_hash=content_hash if content_hash else None,
+        verification_status="verified_ai",
+        supporting_detections=result.supporting_detections,
+        first_detected_at=first_dt,
+        last_detected_at=last_dt,
+        secondary_class=result.secondary_class,
+        secondary_confidence=result.secondary_confidence,
+        ts=alert.ts,
+        snapshot=f"data:image/jpeg;base64,{base64.b64encode(frame_bytes).decode('ascii')}" if frame_bytes else None,
+    )
+    try:
+        loop = asyncio.get_event_loop()
+        if loop.is_running():
+            loop.create_task(manager.broadcast_alert(out.model_dump(by_alias=True)))
+    except Exception:
+        pass
 
     return alert
 

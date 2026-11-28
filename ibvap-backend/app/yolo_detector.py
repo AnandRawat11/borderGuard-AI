@@ -60,7 +60,7 @@ def classify_person_attire(crop: np.ndarray) -> Dict[str, Any]:
 
 
 class YOLODetector:
-    def __init__(self, model_path: str = None, conf_thresh: float = 0.25, nms_thresh: float = 0.45):
+    def __init__(self, model_path: str = None, conf_thresh: float = 0.35, nms_thresh: float = 0.45):
         self.conf_thresh = conf_thresh
         self.nms_thresh = nms_thresh
         self.session = None
@@ -82,7 +82,17 @@ class YOLODetector:
         if model_path and os.path.exists(model_path):
             try:
                 import onnxruntime as ort
-                self.session = ort.InferenceSession(model_path, providers=['CPUExecutionProvider'])
+                opts = ort.SessionOptions()
+                opts.log_severity_level = 3
+                opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+                # Keep CPU threading bounded (optimal for Apple Silicon / MacBook Air M2)
+                opts.intra_op_num_threads = int(os.getenv("IBVAP_ORT_THREADS", "2"))
+                opts.inter_op_num_threads = 1
+                self.session = ort.InferenceSession(
+                    model_path,
+                    sess_options=opts,
+                    providers=['CPUExecutionProvider'],
+                )
                 self.is_loaded = True
             except Exception as e:
                 try:
@@ -144,60 +154,72 @@ class YOLODetector:
         if len(outputs.shape) == 3:
             outputs = outputs[0]
 
+        weapon_cnames = {"knife", "scissors", "baseball bat", "fork", "spoon", "weapon"}
+        weapon_thresh = min(self.conf_thresh, 0.25) if self.conf_thresh >= 0.30 else min(self.conf_thresh, 0.20)
+        num_classes = len(CLASSES)
+
         # Format 1: YOLOv5 [25200, 85] (cx, cy, bw, bh, obj_conf, 80_classes)
         if outputs.shape[-1] == 85:
-            for row in outputs:
-                obj_conf = row[4]
-                if obj_conf >= 0.15:
-                    classes_scores = row[5:]
-                    max_idx = int(np.argmax(classes_scores))
-                    cls_score = float(classes_scores[max_idx])
-                    total_conf = float(obj_conf * cls_score)
-                    cname = CLASSES[max_idx] if max_idx < len(CLASSES) else "object"
-                    is_weapon_threat = cname in {"knife", "scissors", "baseball bat", "fork", "spoon", "weapon"}
-                    effective_thresh = min(self.conf_thresh, 0.20) if is_weapon_threat else self.conf_thresh
-                    if total_conf >= effective_thresh:
-                        if TARGET_CLASSES and cname not in TARGET_CLASSES:
-                            continue
-                        cx, cy, bw, bh = row[0], row[1], row[2], row[3]
-                        left = int((cx - 0.5 * bw) * x_factor)
-                        top = int((cy - 0.5 * bh) * y_factor)
-                        width = int(bw * x_factor)
-                        height = int(bh * y_factor)
+            cand_mask = outputs[:, 4] >= 0.20
+            cand_rows = outputs[cand_mask]
+            if cand_rows.size > 0:
+                cls_scores_mat = cand_rows[:, 5:]
+                max_idxs = np.argmax(cls_scores_mat, axis=1)
+                row_range = np.arange(len(cand_rows))
+                total_confs = cand_rows[:, 4] * cls_scores_mat[row_range, max_idxs]
+                surv_mask = total_confs >= weapon_thresh
+                for row, cid_np, conf_np in zip(
+                    cand_rows[surv_mask], max_idxs[surv_mask], total_confs[surv_mask]
+                ):
+                    max_idx = int(cid_np)
+                    total_conf = float(conf_np)
+                    cname = CLASSES[max_idx] if max_idx < num_classes else "object"
+                    effective_thresh = weapon_thresh if cname in weapon_cnames else self.conf_thresh
+                    if total_conf < effective_thresh:
+                        continue
+                    if TARGET_CLASSES and cname not in TARGET_CLASSES:
+                        continue
+                    cx, cy, bw, bh = float(row[0]), float(row[1]), float(row[2]), float(row[3])
+                    left = max(0, min(int((cx - 0.5 * bw) * x_factor), w - 1))
+                    top = max(0, min(int((cy - 0.5 * bh) * y_factor), h - 1))
+                    width = max(1, min(int(bw * x_factor), w - left))
+                    height = max(1, min(int(bh * y_factor), h - top))
+                    # Filter full-frame wall/background hallucinations with moderate confidence
+                    if (width * height) > 0.80 * (w * h) and total_conf < 0.65:
+                        continue
 
-                        left = max(0, min(left, w - 1))
-                        top = max(0, min(top, h - 1))
-                        width = max(1, min(width, w - left))
-                        height = max(1, min(height, h - top))
-
-                        boxes.append([left, top, width, height])
-                        confidences.append(total_conf)
-                        class_ids.append(max_idx)
+                    boxes.append([left, top, width, height])
+                    confidences.append(total_conf)
+                    class_ids.append(max_idx)
 
         # Format 2: YOLOv8 [84, 8400] or transposed [8400, 84] (cx, cy, bw, bh, 80_classes)
         else:
             if outputs.shape[0] < outputs.shape[1]:
                 outputs = outputs.T
-            for row in outputs:
-                classes_scores = row[4:]
-                max_idx = int(np.argmax(classes_scores))
-                conf = float(classes_scores[max_idx])
-                cname = CLASSES[max_idx] if max_idx < len(CLASSES) else "object"
-                is_weapon_threat = cname in {"knife", "scissors", "baseball bat", "fork", "spoon", "weapon"}
-                effective_thresh = min(self.conf_thresh, 0.20) if is_weapon_threat else self.conf_thresh
-                if conf >= effective_thresh:
+            if outputs.size > 0:
+                cls_scores_mat = outputs[:, 4:]
+                max_idxs = np.argmax(cls_scores_mat, axis=1)
+                row_range = np.arange(len(outputs))
+                confs = cls_scores_mat[row_range, max_idxs]
+                surv_mask = confs >= weapon_thresh
+                for row, cid_np, conf_np in zip(
+                    outputs[surv_mask], max_idxs[surv_mask], confs[surv_mask]
+                ):
+                    max_idx = int(cid_np)
+                    conf = float(conf_np)
+                    cname = CLASSES[max_idx] if max_idx < num_classes else "object"
+                    effective_thresh = weapon_thresh if cname in weapon_cnames else self.conf_thresh
+                    if conf < effective_thresh:
+                        continue
                     if TARGET_CLASSES and cname not in TARGET_CLASSES:
                         continue
-                    cx, cy, bw, bh = row[0], row[1], row[2], row[3]
-                    left = int((cx - 0.5 * bw) * x_factor)
-                    top = int((cy - 0.5 * bh) * y_factor)
-                    width = int(bw * x_factor)
-                    height = int(bh * y_factor)
-
-                    left = max(0, min(left, w - 1))
-                    top = max(0, min(top, h - 1))
-                    width = max(1, min(width, w - left))
-                    height = max(1, min(height, h - top))
+                    cx, cy, bw, bh = float(row[0]), float(row[1]), float(row[2]), float(row[3])
+                    left = max(0, min(int((cx - 0.5 * bw) * x_factor), w - 1))
+                    top = max(0, min(int((cy - 0.5 * bh) * y_factor), h - 1))
+                    width = max(1, min(int(bw * x_factor), w - left))
+                    height = max(1, min(int(bh * y_factor), h - top))
+                    if (width * height) > 0.80 * (w * h) and conf < 0.65:
+                        continue
 
                     boxes.append([left, top, width, height])
                     confidences.append(conf)

@@ -85,6 +85,8 @@ interface AppContextType {
   isHardwareWebcam: boolean;
   webcamError: string | null;
   liveDetections: DetectionBox[];
+  cameraDetections: Record<string, DetectionBox[]>;
+  detectorEngine: string;
   webcamFps: number;
   cam1Fps: number;
   webcamCam: Camera | null;
@@ -157,6 +159,11 @@ interface AppContextType {
   refreshWatchlist: () => Promise<void>;
   addCamera: (cameraData: Partial<Camera> & { name: string; rtspUrl?: string }) => Promise<Camera>;
   removeCamera: (camId: string) => Promise<void>;
+  localStreams: Record<string, MediaStream>;
+  localVideoUrls: Record<string, string>;
+  addLocalCameraFeed: (feed: { type: 'cam' | 'rtsp' | 'file'; name: string; stream?: MediaStream; url?: string; rtspUrl?: string }) => Camera;
+  removeLocalCameraFeed: (camId: string) => void;
+  clearLocalCameraFeeds: () => void;
 }
 
 const AppContext = createContext<AppContextType | null>(null);
@@ -182,6 +189,10 @@ const getInitialPage = (): PageId => {
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
 
   const [cams, setCams] = useState<Camera[]>(DEMO_MODE ? DEMO_CAMS : []);
+  const [localStreams, setLocalStreams] = useState<Record<string, MediaStream>>({});
+  const [localVideoUrls, setLocalVideoUrls] = useState<Record<string, string>>({});
+  const localStreamsRef = useRef<Record<string, MediaStream>>({});
+  const localVideoUrlsRef = useRef<Record<string, string>>({});
   const [streamUrls, setStreamUrls] = useState<Record<string, string>>({});
   const [wsGrant, setWsGrant] = useState<string | null>(null);
   const [alerts, setAlerts] = useState<Alert[]>([]);
@@ -243,6 +254,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isHardwareWebcam, setIsHardwareWebcam] = useState<boolean>(false);
   const [webcamError, setWebcamError] = useState<string | null>(null);
   const [liveDetections, setLiveDetections] = useState<DetectionBox[]>([]);
+  const [cameraDetections, setCameraDetections] = useState<Record<string, DetectionBox[]>>({});
+  const cameraDetectionsRef = useRef<Record<string, DetectionBox[]>>({});
+  const [detectorEngine, setDetectorEngine] = useState<string>('Initializing AI...');
   const [webcamFps, setWebcamFps] = useState<number>(0);
   const cam1Fps = webcamFps;
   const [metrics, setMetrics] = useState<MetricsResponse | null>(null);
@@ -301,9 +315,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const videoRef = useRef<HTMLVideoElement>(null);
   const activeStreamRef = useRef<HTMLImageElement | HTMLVideoElement | null>(null);
   const activeCamIdRef = useRef<string>(activeCamId);
+  const apiAvailableRef = useRef<boolean>(apiAvailable);
+  const accessTokenRef = useRef<string | undefined>(currentUser?.accessToken);
   useEffect(() => {
     activeCamIdRef.current = activeCamId;
   }, [activeCamId]);
+  useEffect(() => {
+    apiAvailableRef.current = apiAvailable;
+  }, [apiAvailable]);
+  useEffect(() => {
+    accessTokenRef.current = currentUser?.accessToken;
+  }, [currentUser?.accessToken]);
   const ALERT_COOLDOWN_MS = 30000; // 30 seconds configurable cooldown per Feature 2 & 6
   const lastIntrusionRef = useRef<number>(0);
   const lastWeaponRef = useRef<number>(0);
@@ -420,10 +442,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setLatencyPingMs(Math.round(performance.now() - pingStart));
         setApiAvailable(Boolean(camsRes || alertsRes || metricsRes || readyRes));
         if (camsRes) {
-          setCams(camsRes);
-          if (camsRes.length > 0) {
-            setActiveCamId(prev => camsRes.some(c => c.id === prev) ? prev : camsRes[0].id);
-          }
+          setCams(prev => {
+            const localOnly = prev.filter(c => c.isLocal);
+            const backendIds = new Set(camsRes.map(c => c.id));
+            const merged = [...camsRes, ...localOnly.filter(c => !backendIds.has(c.id))];
+            if (merged.length > 0) {
+              setActiveCamId(curr => merged.some(c => c.id === curr) ? curr : merged[0].id);
+            }
+            return merged;
+          });
         }
         if (alertsRes) {
           setAlerts(DEMO_MODE ? alertsRes : alertsRes.filter(alert => !isSimulationAlert(alert)));
@@ -540,6 +567,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               const normalized = api.normalizeMetrics(msg.data);
               setMetrics(normalized);
               setLastMetricsAt(Date.now());
+              const nextCamDets: Record<string, DetectionBox[]> = { ...cameraDetectionsRef.current };
+              let changed = false;
+              Object.entries(normalized.cameraTelemetry || {}).forEach(([cid, telem]) => {
+                if (Array.isArray(telem.detections)) {
+                  nextCamDets[cid] = telem.detections;
+                  changed = true;
+                }
+              });
+              if (changed) {
+                cameraDetectionsRef.current = nextCamDets;
+                setCameraDetections(nextCamDets);
+              }
             }
           } catch (e) {
             console.error('WS parse error:', e);
@@ -788,28 +827,75 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [webcamStream, activeCamId]);
 
-  // AI Object Detection Loop
+  // Sync backend worker detections for non-webcam backend cameras (e.g. cam-2 fixture/RTSP)
+  useEffect(() => {
+    const selectedCam = cams.find(c => c.id === activeCamId);
+    if (!selectedCam || !selectedCam.online || selectedCam.isLocal || isCamWebcamActive(activeCamId) || !apiAvailable) {
+      return;
+    }
+    let cancelled = false;
+    const pollBackendDetections = async () => {
+      try {
+        const res = await api.getCameraDetections(activeCamId, currentUser?.accessToken);
+        if (cancelled) return;
+        if (Array.isArray(res.detections)) {
+          cameraDetectionsRef.current = {
+            ...cameraDetectionsRef.current,
+            [activeCamId]: res.detections
+          };
+          setCameraDetections(prev => ({ ...prev, [activeCamId]: res.detections }));
+          setLiveDetections(res.detections);
+          setDetectorEngine(res.detectorAvailable ? 'YOLO ONNX (Worker)' : 'Fixture Tracker');
+        }
+      } catch {
+        // Non-blocking fallback poll
+      }
+    };
+    void pollBackendDetections();
+    const timer = window.setInterval(pollBackendDetections, 450);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeCamId, cams, apiAvailable, currentUser?.accessToken, isCamWebcamActive]);
+
+  // AI Object Detection Loop (Client WebGL COCO-SSD with automatic offline local YOLO backend fallback)
   useEffect(() => {
     let intervalId: any = null;
     let isProcessing = false;
     let disposed = false;
+    let lastBackendFallbackAt = 0;
 
     async function startLoop() {
       const { loadCocoSsdModel } = await import('../services/aiDetection');
       if (disposed) return;
-      const model = await loadCocoSsdModel();
+      let model = await loadCocoSsdModel();
       if (disposed) return;
+      setDetectorEngine(model ? 'COCO-SSD (WebGL)' : (apiAvailableRef.current ? 'YOLO ONNX (Local)' : 'Unavailable'));
 
-      // High-speed offscreen canvas for rapid 20-30ms inference (downsampled from HD video)
+      // 640x360 offscreen canvas matches 16:9 CCTV/webcam aspect ratio for higher classification accuracy
       const offscreenCanvas = document.createElement('canvas');
-      offscreenCanvas.width = 480;
-      offscreenCanvas.height = 270;
+      offscreenCanvas.width = 640;
+      offscreenCanvas.height = 360;
       const offscreenCtx = offscreenCanvas.getContext('2d', { willReadFrequently: true });
 
       intervalId = setInterval(async () => {
         if (isProcessing || !offscreenCtx) return;
 
-        // Resolve active visual source: active RTSP stream element or active webcam video element
+        const currentActiveId = activeCamIdRef.current;
+        const activeCamObj = cams.find(c => c.id === currentActiveId);
+        const activeIsWebcam = isCamWebcamActive(currentActiveId);
+
+        // For non-webcam backend streams (e.g. cam-2 fixture/RTSP), defer to backend worker detections when available
+        if (!activeIsWebcam && activeCamObj?.online) {
+          const workerBoxes = cameraDetectionsRef.current[currentActiveId];
+          if (workerBoxes) {
+            setLiveDetections(workerBoxes);
+            return;
+          }
+        }
+
+        // Resolve active visual source: active stream element or active webcam video element
         const sourceEl = activeStreamRef.current || (webcamActive ? videoRef.current : null);
         if (!sourceEl) return;
 
@@ -826,13 +912,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         try {
           // Render current video frame to fast offscreen canvas
           try {
-            offscreenCtx.drawImage(sourceEl, 0, 0, 480, 270);
+            offscreenCtx.drawImage(sourceEl, 0, 0, 640, 360);
           } catch {
             return; // Skip tick if transient cross-origin or decode issue occurs
           }
 
-          // Fast inference with ultra-sensitive minScore=0.04 so blades/knives trigger instantaneously
-          const predictions = await model.detect(offscreenCanvas, 25, 0.04);
+          let predictions: Array<{ class: string; score: number; bbox: [number, number, number, number] }> = [];
+          if (model) {
+            setDetectorEngine('COCO-SSD (WebGL)');
+            // Balanced pre-filter (0.28) eliminates noisy wall/background proposals before class gating
+            predictions = (await model.detect(offscreenCanvas, 15, 0.28)) as any;
+          } else if (apiAvailableRef.current) {
+            // Local offline fallback via backend YOLO ONNX (throttled to ~2Hz to keep MacBook M2 cool)
+            const nowWall = Date.now();
+            if (nowWall - lastBackendFallbackAt < 500) return;
+            lastBackendFallbackAt = nowWall;
+            setDetectorEngine('YOLO ONNX (Local)');
+            const blob = await new Promise<Blob | null>(resolve => offscreenCanvas.toBlob(resolve, 'image/jpeg', 0.8));
+            if (!blob) return;
+            const snapFile = new File([blob], 'webcam_frame.jpg', { type: 'image/jpeg' });
+            const targetId = (!activeCamObj?.isLocal && activeCamObj?.id) ? activeCamObj.id : (cams.find(c => !c.isLocal)?.id || 'cam-1');
+            const res = await api.processSingleFrame(targetId, snapFile, accessTokenRef.current);
+            predictions = (res.detections || []).map(d => {
+              const [nx1, ny1, nx2, ny2] = d.normalizedBox;
+              return {
+                class: d.className.toLowerCase(),
+                score: d.confidence,
+                bbox: [nx1 * 640, ny1 * 360, (nx2 - nx1) * 640, (ny2 - ny1) * 360],
+              };
+            });
+          } else {
+            return;
+          }
 
           const boxes: DetectionBox[] = [];
           interface TrackedPerson { left: number; top: number; w: number; h: number; score: number; }
@@ -848,9 +959,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           weaponHistoryRef.current = weaponHistoryRef.current.filter(
             entry => (nowMs - entry.timestamp) <= 2000
           );
+          clientTracksRef.current.forEach((trk, tid) => {
+            if (nowMs - trk.lastSeen > 15000) {
+              clientTracksRef.current.delete(tid);
+            }
+          });
 
-          for (let idx = 0; idx < predictions.length; idx++) {
-            const p = predictions[idx];
+          // Sort highest confidence first so duplicate/overlapping boxes keep the best match
+          const sortedPredictions = [...predictions].sort((a, b) => b.score - a.score);
+
+          for (let idx = 0; idx < sortedPredictions.length; idx++) {
+            const p = sortedPredictions[idx];
             const isPerson = p.class === 'person';
 
             // Feature 3: Strict weapon candidates.
@@ -859,19 +978,50 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const isDirectKnife = ['knife', 'scissors', 'dagger', 'sword'].includes(p.class);
             const isCandidateWeapon = isFirearm || isDirectKnife || (p.class === 'baseball bat');
 
-            // Responsive thresholds: 0.15 for weapon candidates, 0.25 for person, 0.18 for all other objects
-            const minScore = isCandidateWeapon ? 0.15 : (isPerson ? 0.25 : 0.18);
+            // High-precision thresholds to avoid false positives on blank walls / staircases / ceilings
+            const minScore = isCandidateWeapon ? 0.30 : (isPerson ? 0.52 : 0.42);
             if (p.score < minScore) continue;
 
             const [bx, by, bw, bh] = p.bbox;
-            // Map 480x270 offscreen coordinates back to 0-100% viewport percentages
-            const leftPct = (bx / 480) * 100;
-            const topPct = (by / 270) * 100;
-            const wPct = (bw / 480) * 100;
-            const hPct = (bh / 270) * 100;
+            // Map 640x360 offscreen coordinates back to 0-100% viewport percentages
+            const rawLeft = Math.max(0, (bx / 640) * 100);
+            const rawTop = Math.max(0, (by / 360) * 100);
+            const rawW = Math.min(100 - rawLeft, (bw / 640) * 100);
+            const rawH = Math.min(100 - rawTop, (bh / 360) * 100);
+
+            // Geometric sanity filter: reject tiny noise specks and giant wall/background hallucinations
+            if (rawW < 2.5 || rawH < 3.5) continue;
+            const areaPct = rawW * rawH;
+            if ((rawW > 86 && rawH > 86) || (areaPct > 7200 && p.score < 0.76)) continue;
+            const aspect = rawW / Math.max(rawH, 0.1);
+            if (isPerson && (aspect > 3.2 || (rawW > 65 && rawH < 25)) && p.score < 0.72) continue;
+
+            // Tighten overly loose COCO padding slightly so green box frames the subject cleanly
+            const trimX = rawW > 14 ? Math.min(rawW * 0.10, 4.5) : 0;
+            const trimY = rawH > 16 ? Math.min(rawH * 0.10, 4.5) : 0;
+            const leftPct = Math.max(0, rawLeft + trimX);
+            const topPct = Math.max(0, rawTop + trimY);
+            const wPct = Math.max(2.5, rawW - trimX * 2);
+            const hPct = Math.max(3.5, rawH - trimY * 2);
+
+            // Same-frame duplicate suppression for overlapping boxes of same category
+            const targetClass = isCandidateWeapon ? 'weapon' : (isPerson ? 'person' : p.class);
+            const isDuplicateBox = boxes.some(existing => {
+              if (existing.class !== targetClass) return false;
+              const ix1 = Math.max(existing.left, leftPct);
+              const iy1 = Math.max(existing.top, topPct);
+              const ix2 = Math.min(existing.left + existing.w, leftPct + wPct);
+              const iy2 = Math.min(existing.top + existing.h, topPct + hPct);
+              const inter = Math.max(0, ix2 - ix1) * Math.max(0, iy2 - iy1);
+              const union = existing.w * existing.h + wPct * hPct - inter;
+              return union > 0 && inter / union > 0.55;
+            });
+            if (isDuplicateBox) continue;
 
             if (isPerson) {
-              detectedPerson = { left: leftPct, top: topPct, w: wPct, h: hPct, score: p.score };
+              if (!detectedPerson || p.score > detectedPerson.score) {
+                detectedPerson = { left: leftPct, top: topPct, w: wPct, h: hPct, score: p.score };
+              }
             }
 
             if (isCandidateWeapon) {
@@ -921,20 +1071,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
 
             // Supporting weapon detections in current rolling window
-            const supportingWeaponHits = weaponHistoryRef.current.filter(w => w.score >= 0.22);
-            const isVerifiedWeapon = supportingWeaponHits.length >= 2 || weaponHistoryRef.current.some(w => w.score >= 0.40);
+            const supportingWeaponHits = weaponHistoryRef.current.filter(w => w.score >= 0.35);
+            const isVerifiedWeapon = supportingWeaponHits.length >= 2 || weaponHistoryRef.current.some(w => w.score >= 0.55);
 
+            const pctLabel = Math.round(p.score * 100);
             let label = '';
             if (isPerson) {
-              label = `PERSON ${personTrackId} ${(p.score).toFixed(2)}`;
+              label = `PERSON ${personTrackId} ${pctLabel}%`;
             } else if (isCandidateWeapon) {
-              if (isVerifiedWeapon) {
-                label = `[VERIFIED AI WEAPON] ${p.class.toUpperCase()} ${(p.score).toFixed(2)}`;
-              } else {
-                label = `[POTENTIAL WEAPON] ${p.class.toUpperCase()} ${(p.score).toFixed(2)} (Verifying ${supportingWeaponHits.length}/2)`;
-              }
+              label = isVerifiedWeapon
+                ? `WEAPON: ${p.class.toUpperCase()} ${pctLabel}%`
+                : `CHECK: ${p.class.toUpperCase()} ${pctLabel}%`;
             } else {
-              label = `${p.class.toUpperCase()} ${(p.score).toFixed(2)}`;
+              label = `${p.class.toUpperCase()} ${pctLabel}%`;
             }
 
             boxes.push({
@@ -945,7 +1094,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               label,
               watch: isCandidateWeapon,
               score: p.score,
-              class: isCandidateWeapon ? 'weapon' : (isPerson ? 'person' : p.class)
+              class: targetClass
             });
           }
 
@@ -984,10 +1133,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             });
           }
 
-          // 1. Feature 3: Temporal Weapon Verification (Requires >= 3 detections with conf >= 0.60 in 2.0s window)
-          // 1. Feature 3: Temporal Weapon Verification (Requires >= 2 detections with conf >= 0.22 or strong single >= 0.40 in 2.0s window)
-          const supportingWeaponHits = weaponHistoryRef.current.filter(w => w.score >= 0.22);
-          const isVerifiedWeaponAlert = supportingWeaponHits.length >= 2 || weaponHistoryRef.current.some(w => w.score >= 0.40);
+          // 1. Feature 3: Temporal Weapon Verification
+          const supportingWeaponHits = weaponHistoryRef.current.filter(w => w.score >= 0.35);
+          const isVerifiedWeaponAlert = supportingWeaponHits.length >= 2 || weaponHistoryRef.current.some(w => w.score >= 0.55);
 
           if (isVerifiedWeaponAlert && armed) {
             const nowTime = Date.now();
@@ -1598,6 +1746,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           [newCam.id]: api.getStreamUrl(newCam.id)
         }));
       }
+      setActiveCamId(newCam.id);
       showNotice('success', `RTSP Camera registered & activated: ${newCam.name}`);
       return newCam;
     } catch (err: any) {
@@ -1606,16 +1755,125 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const addLocalCameraFeed = (feed: {
+    type: 'cam' | 'rtsp' | 'file';
+    name: string;
+    stream?: MediaStream;
+    url?: string;
+    rtspUrl?: string;
+  }): Camera => {
+    const id = `local-${feed.type}-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const newCam: Camera = {
+      id,
+      name: feed.name,
+      location:
+        feed.type === 'cam'
+          ? 'Local Edge Webcam'
+          : feed.type === 'file'
+          ? 'Local Video File'
+          : 'Network Perimeter Ingest',
+      online: true,
+      priority: feed.type === 'file' ? 'Medium' : 'High',
+      fps: feed.type === 'cam' ? 30 : 25,
+      night: false,
+      scene: 'fence',
+      geo: feed.type === 'cam' ? 'LOCAL DEVICE' : feed.type === 'file' ? 'LOCAL FILE' : 'RTSP STREAM',
+      anchor: { left: 40, top: 40, w: 20, h: 30 },
+      rtspUrl: feed.rtspUrl || (feed.type === 'rtsp' ? feed.url || '' : ''),
+      supportsWebcam: feed.type === 'cam',
+      sourceType: feed.type === 'cam' ? 'webcam' : feed.type === 'file' ? 'file' : 'rtsp',
+      isLocal: true,
+    };
+
+    if (feed.type === 'cam' && feed.stream) {
+      localStreamsRef.current = { ...localStreamsRef.current, [id]: feed.stream };
+      setLocalStreams(localStreamsRef.current);
+      setWebcamStream(feed.stream);
+      setWebcamActive(true);
+      setIsHardwareWebcam(true);
+      setWebcamError(null);
+      if (videoRef.current) {
+        videoRef.current.srcObject = feed.stream;
+        videoRef.current.play().catch(() => {});
+      }
+    } else if (feed.type === 'file' && feed.url) {
+      localVideoUrlsRef.current = { ...localVideoUrlsRef.current, [id]: feed.url };
+      setLocalVideoUrls(localVideoUrlsRef.current);
+    }
+
+    setCams(prev => [...prev, newCam]);
+    setActiveCamId(id);
+    return newCam;
+  };
+
+  const removeLocalCameraFeed = (camId: string) => {
+    const stream = localStreamsRef.current[camId];
+    if (stream) {
+      stream.getTracks().forEach(t => t.stop());
+      const nextStreams = { ...localStreamsRef.current };
+      delete nextStreams[camId];
+      localStreamsRef.current = nextStreams;
+      setLocalStreams(nextStreams);
+      if (webcamStream === stream) {
+        setWebcamStream(null);
+        setIsHardwareWebcam(false);
+      }
+    }
+    const url = localVideoUrlsRef.current[camId];
+    if (url) {
+      URL.revokeObjectURL(url);
+      const nextUrls = { ...localVideoUrlsRef.current };
+      delete nextUrls[camId];
+      localVideoUrlsRef.current = nextUrls;
+      setLocalVideoUrls(nextUrls);
+    }
+    setCams(prev => {
+      const remaining = prev.filter(c => c.id !== camId);
+      setActiveCamId(curr => (curr === camId ? (remaining[0]?.id || 'cam-1') : curr));
+      return remaining;
+    });
+  };
+
+  const clearLocalCameraFeeds = () => {
+    Object.values(localStreamsRef.current).forEach(s => s.getTracks().forEach(t => t.stop()));
+    Object.values(localVideoUrlsRef.current).forEach(u => URL.revokeObjectURL(u));
+    localStreamsRef.current = {};
+    localVideoUrlsRef.current = {};
+    setLocalStreams({});
+    setLocalVideoUrls({});
+    setCams(prev => {
+      const remaining = prev.filter(c => !c.isLocal);
+      setActiveCamId(curr => (remaining.some(c => c.id === curr) ? curr : (remaining[0]?.id || 'cam-1')));
+      return remaining;
+    });
+  };
+
   const removeCamera = async (camId: string): Promise<void> => {
+    const target = cams.find(c => c.id === camId);
+    if (target?.isLocal) {
+      removeLocalCameraFeed(camId);
+      showNotice('success', `Camera ${target.name || camId} removed.`);
+      return;
+    }
     try {
       await api.deleteCamera(camId, currentUser?.accessToken);
-      setCams(prev => prev.filter(c => c.id !== camId));
+      setCams(prev => {
+        const remaining = prev.filter(c => c.id !== camId);
+        setActiveCamId(curr => (curr === camId ? (remaining[0]?.id || 'cam-1') : curr));
+        return remaining;
+      });
       setStreamUrls(prev => {
         const copy = { ...prev };
         delete copy[camId];
         return copy;
       });
-      showNotice('success', `Camera ${camId} removed.`);
+      setCameraDetections(prev => {
+        const copy = { ...prev };
+        delete copy[camId];
+        cameraDetectionsRef.current = copy;
+        return copy;
+      });
+      showNotice('success', `Camera ${target?.name || camId} removed.`);
     } catch (err: any) {
       showNotice('error', `Failed to remove camera: ${err.message}`);
       throw err;
@@ -1686,6 +1944,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         isHardwareWebcam,
         webcamError,
         liveDetections,
+        cameraDetections,
+        detectorEngine,
         webcamFps,
         cam1Fps,
         webcamCam,
@@ -1757,7 +2017,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         watchlistEntries,
         refreshWatchlist,
         addCamera,
-        removeCamera
+        removeCamera,
+        localStreams,
+        localVideoUrls,
+        addLocalCameraFeed,
+        removeLocalCameraFeed,
+        clearLocalCameraFeeds
       }}
     >
       {children}

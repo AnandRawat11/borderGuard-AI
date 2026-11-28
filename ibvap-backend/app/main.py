@@ -539,9 +539,12 @@ async def on_startup():
     except Exception as init_err:
         logger.warning(f"Failed to auto-start RTSP camera workers on startup: {init_err}")
 
-    # Start deterministic capture worker for test fixture on demo cameras without an active RTSP stream
+    # Start deterministic capture worker for non-webcam demo cameras without an active RTSP stream.
+    # cam-1 is bound to the browser webcam in showcase mode; starting a duplicate fixture worker
+    # on cam-1 doubles CPU load unless IBVAP_ALL_CAM_FIXTURES=true is explicitly set.
     if os.path.exists(fixture_path):
-        for demo_cam_id in ("cam-1", "cam-2"):
+        demo_fixture_cams = ("cam-1", "cam-2") if os.getenv("IBVAP_ALL_CAM_FIXTURES", "false").lower() == "true" else ("cam-2",)
+        for demo_cam_id in demo_fixture_cams:
             if demo_cam_id not in active_worker_cams:
                 video_stream.get_or_create_worker(demo_cam_id, fixture_path)
 
@@ -550,24 +553,25 @@ async def on_startup():
     if os.getenv("IBVAP_ENABLE_SIMULATION", "false").lower() == "true":
         asyncio.create_task(rule_engine.trigger_periodic_rule_events())
 
-    # Start periodic real-time telemetry broadcast over WebSocket (sub-second worker push)
+    # Start periodic real-time telemetry + detection broadcast over WebSocket
     async def periodic_telemetry_broadcast():
         while True:
-            await asyncio.sleep(2)
+            await asyncio.sleep(0.5 if manager.active and video_stream.workers else 2.0)
             if manager.active and video_stream.workers:
                 worker_telemetry = {
                     cam_id: {
-                        "fps": round(getattr(w, "actual_fps", 12.0), 1),
+                        "fps": getattr(w, "fps", 0.0),
                         "processed_frames": getattr(w, "processed_frames", 0),
-                        "inference_latency_ms": round(getattr(w, "inference_latency_ms", 14.0), 1),
-                        "queue": {"capacity": getattr(getattr(w, "frame_queue", None), "maxsize", 10), "size": getattr(getattr(w, "frame_queue", None), "qsize", lambda: 0)()},
-                        "last_error": getattr(w, "last_error", None)
+                        "inference_latency_ms": round(getattr(w, "inference_latency_ms", 0.0), 1),
+                        "queue": w.queue.get_stats() if hasattr(w, "queue") else {"capacity": 30, "depth": 0},
+                        "last_error": getattr(w, "last_error", None),
+                        "detector_error": getattr(w, "last_detector_error", None),
+                        "detections": w.get_serialized_detections() if hasattr(w, "get_serialized_detections") else [],
                     }
-                    for cam_id, w in video_stream.workers.items()
+                    for cam_id, w in list(video_stream.workers.items())
                 }
                 payload = {
                     "timestamp": datetime.utcnow().isoformat(),
-                    "total_alerts": 0,
                     "active_ws_clients": len(manager.active),
                     "camera_workers": len(video_stream.workers),
                     "worker_telemetry": worker_telemetry
@@ -575,6 +579,16 @@ async def on_startup():
                 await manager.broadcast_telemetry(payload)
 
     asyncio.create_task(periodic_telemetry_broadcast())
+
+
+@app.on_event("shutdown")
+async def on_shutdown():
+    """Cleanly stop all video capture and inference workers on shutdown / Ctrl+C."""
+    for cam_id in list(video_stream.workers.keys()):
+        try:
+            video_stream.stop_worker(cam_id)
+        except Exception:
+            pass
 
 
 def write_audit(db: Session, username: str, action: str, site_id: str = "site-alpha", detail: str = None):
@@ -1627,6 +1641,21 @@ def get_camera_single_frame(
             "Cache-Control": "no-cache, no-store, must-revalidate"
         }
     )
+
+
+@app.get("/cameras/{cam_id}/detections")
+@app.get("/api/cameras/{cam_id}/detections")
+def get_camera_detections_endpoint(
+    cam_id: str,
+    db: Session = Depends(get_db),
+    user_payload: Dict[str, Any] = Depends(security.require_role("operator", allow_guest_operator=True))
+):
+    """Return latest live detections, track IDs, and detector health for a camera."""
+    cam = db.query(models.Camera).filter(models.Camera.id == cam_id).first()
+    if not cam:
+        raise HTTPException(status_code=404, detail=f"Camera {cam_id} not found")
+    security.validate_site_access(user_payload, cam.site_id)
+    return video_stream.get_camera_detections(cam_id)
 
 
 @app.post("/cameras/{cam_id}/step-frame", response_model=schemas.FrameStepOut)

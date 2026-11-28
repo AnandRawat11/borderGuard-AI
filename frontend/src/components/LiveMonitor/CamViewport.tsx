@@ -9,13 +9,18 @@ export const CamViewport: React.FC = () => {
     cams,
     activeCamId,
     selectCam,
+    goToPage,
     webcamActive,
     webcamStream,
+    localStreams,
+    localVideoUrls,
     isHardwareWebcam,
     webcamError,
     videoRef,
     activeStreamRef,
     liveDetections,
+    cameraDetections,
+    detectorEngine,
     webcamFps,
     isCamWebcamActive,
     telemetryFreshness,
@@ -146,7 +151,8 @@ export const CamViewport: React.FC = () => {
       try {
         const { loadCocoSsdModel } = await import('../../services/aiDetection');
         const model = await loadCocoSsdModel();
-        const predictions = await model.detect(img);
+        const rawPredictions = model ? await model.detect(img, 15, 0.42) : [];
+        const predictions = rawPredictions.filter(p => p.class === 'person' ? p.score >= 0.50 : p.score >= 0.42);
         if (predictions && predictions.length > 0) {
           clientDets = predictions.map(p => {
             const [bx, by, bw, bh] = p.bbox;
@@ -247,29 +253,66 @@ export const CamViewport: React.FC = () => {
 
   if (!cam) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center p-6 text-center text-rind-500">
-        <i className="ti ti-video-off text-4xl mb-2"></i>
-        <div className="text-sm font-bold text-rind-200">No Cameras Configured</div>
+      <div className="flex-1 flex flex-col items-center justify-center p-6 text-center text-txt-muted gap-3">
+        <i className="ti ti-video-off text-4xl opacity-60"></i>
+        <div>
+          <div className="text-sm font-bold text-txt-primary">No Cameras Configured</div>
+          <div className="text-xs text-txt-muted mt-1">Sign in to load sector cameras or add a camera feed from the Video Wall.</div>
+        </div>
+        <button
+          onClick={() => goToPage('camgrid')}
+          className="px-4 py-2 rounded-[10px] brand-button text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+        >
+          <i className="ti ti-plus" aria-hidden="true" />
+          <span>Add Camera Feed</span>
+        </button>
       </div>
     );
   }
 
   const isCurrentCamWebcam = isCamWebcamActive(cam.id);
-  const displayedBoxes = liveDetections.length > 0
+  const activeCamStream = localStreams[cam.id] || webcamStream;
+  const localVideoUrl = localVideoUrls[cam.id];
+  const hasActiveCamStream = Boolean(localStreams[cam.id] || isHardwareWebcam);
+  const weaponClasses = new Set(['knife', 'scissors', 'baseball bat', 'gun', 'pistol', 'rifle', 'firearm', 'weapon']);
+  const analysisBoxes = (analysisResult && analysisResult.camId === cam.id ? analysisResult.detections : []).map(d => {
+    const [nx1, ny1, nx2, ny2] = d.normalizedBox || [0, 0, 0, 0];
+    const cname = (d.className || 'object').toLowerCase();
+    const isWatch = weaponClasses.has(cname);
+    const tid = d.trackId ? `${d.trackId} ` : '';
+    const prov = d.provenance === 'simulation' ? '[SIM] ' : '';
+    return {
+      left: Math.max(0, nx1 * 100),
+      top: Math.max(0, ny1 * 100),
+      w: Math.max(0, Math.min(100 - nx1 * 100, (nx2 - nx1) * 100)),
+      h: Math.max(0, Math.min(100 - ny1 * 100, (ny2 - ny1) * 100)),
+      label: `${prov}${cname.toUpperCase()} ${tid}${Number(d.confidence || 0).toFixed(2)}`,
+      watch: isWatch,
+      score: d.confidence,
+      class: isWatch ? 'weapon' : cname,
+      trackId: d.trackId || undefined,
+      provenance: d.provenance,
+    };
+  });
+
+  const backendCamBoxes = !isCurrentCamWebcam ? (cameraDetections[cam.id] || []) : [];
+  const displayedBoxes = frozenFrameUrl
+    ? analysisBoxes
+    : isCurrentCamWebcam
     ? liveDetections
-    : (isCurrentCamWebcam ? [] : (demoMode ? simBoxes : []));
+    : backendCamBoxes.length > 0
+    ? backendCamBoxes
+    : liveDetections.length > 0
+    ? liveDetections
+    : (demoMode && !apiAvailable ? simBoxes : []);
 
-  const personCount = displayedBoxes.filter(b => b.class === 'person').length > 0 || liveDetections.length > 0
+  const personCount = cam.online
     ? displayedBoxes.filter(b => b.class === 'person').length
-    : (analysisResult && analysisResult.camId === cam.id)
-    ? analysisResult.detections.filter(d => d.className.toLowerCase() === 'person').length
-    : (cam.online ? 0 : null);
+    : null;
 
-  const vehicleCount = displayedBoxes.filter(b => ['car', 'truck', 'bus', 'motorcycle', 'bicycle'].includes(b.class || '')).length > 0 || liveDetections.length > 0
+  const vehicleCount = cam.online
     ? displayedBoxes.filter(b => ['car', 'truck', 'bus', 'motorcycle', 'bicycle'].includes(b.class || '')).length
-    : (analysisResult && analysisResult.camId === cam.id)
-    ? analysisResult.detections.filter(d => ['car', 'truck', 'bus', 'motorcycle', 'bicycle'].includes(d.className.toLowerCase())).length
-    : (cam.online ? 0 : null);
+    : null;
 
   const currentFps = webcamFps > 0
     ? webcamFps
@@ -341,18 +384,51 @@ export const CamViewport: React.FC = () => {
 
           {cam.online && (
             <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleFileUpload}
+                className="hidden"
+              />
+
               {/* Snapshot / Freeze Toggle Button */}
               <button
                 onClick={handleCaptureSingleFrame}
-                className={`p-1.5 px-2.5 rounded-[8px] border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
+                disabled={isProcessing}
+                className={`p-1.5 px-2.5 rounded-[8px] border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 ${
                   frozenFrameUrl
                     ? 'bg-amber-500/15 text-amber-500 border-amber-500/30'
                     : 'bg-surface/70 text-txt-muted hover:text-txt-primary border-border-default'
                 }`}
-                title={frozenFrameUrl ? 'Resume Live Feed' : 'Snapshot / Freeze Frame'}
+                title={frozenFrameUrl ? 'Resume Live Feed' : 'Snapshot / Freeze & Run YOLO Analysis'}
               >
                 <i className={`ti ${frozenFrameUrl ? 'ti-player-play' : 'ti-camera'} text-sm`} />
                 <span className="hidden sm:inline">{frozenFrameUrl ? 'Live' : 'Freeze'}</span>
+              </button>
+
+              {/* Step Single Frame (Backend Fixture / Stream Inspection) */}
+              {!isCurrentCamWebcam && (
+                <button
+                  onClick={handleStepFrame}
+                  disabled={isProcessing}
+                  className="p-1.5 px-2 rounded-[8px] border border-border-default bg-surface/70 hover:bg-surface text-txt-muted hover:text-txt-primary text-xs font-medium flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-60"
+                  title="Step 1 Frame Forward & Detect"
+                >
+                  <i className="ti ti-player-track-next text-sm" />
+                  <span className="hidden lg:inline">Step</span>
+                </button>
+              )}
+
+              {/* Upload Frame for Synchronous Object Detection */}
+              <button
+                onClick={() => fileInputRef.current?.click()}
+                disabled={isProcessing}
+                className="p-1.5 px-2 rounded-[8px] border border-border-default bg-surface/70 hover:bg-surface text-txt-muted hover:text-txt-primary text-xs font-medium flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-60"
+                title="Upload Image for Object Detection"
+              >
+                <i className="ti ti-scan text-sm" />
+                <span className="hidden lg:inline">Inspect</span>
               </button>
 
               {/* Night Mode IR Toggle */}
@@ -395,18 +471,58 @@ export const CamViewport: React.FC = () => {
                   alt="Frozen Frame"
                   className="max-w-full max-h-full object-contain block select-none pointer-events-none"
                 />
+                {analysisBoxes.map((b, i) => (
+                  <div
+                    key={i}
+                    className={`dbox ${b.watch ? 'threat' : ''}`}
+                    style={{
+                      left: `${b.left}%`,
+                      top: `${b.top}%`,
+                      width: `${b.w}%`,
+                      height: `${b.h}%`,
+                      zIndex: 15
+                    }}
+                  >
+                    <div className="dbox-tag">{b.label}</div>
+                  </div>
+                ))}
               </div>
 
               {/* Clean Minimal Freeze Notification Pill */}
-              <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 bg-black/80 border border-amber-500/40 rounded-full px-3 py-1 text-xs text-amber-300 font-mono shadow-xl backdrop-blur-md">
-                <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
-                <span className="font-bold">FRAME FROZEN</span>
-                <button
-                  onClick={handleCaptureSingleFrame}
-                  className="bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 px-2 py-0.5 rounded-full text-[11px] border border-amber-400/40 ml-1 transition-colors cursor-pointer"
-                >
-                  Resume Live
-                </button>
+              <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5 max-w-[92%]">
+                <div className="flex items-center gap-2 bg-black/85 border border-amber-500/40 rounded-full px-3 py-1 text-xs text-amber-300 font-mono shadow-xl backdrop-blur-md">
+                  <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
+                  <span className="font-bold">{isProcessing ? 'ANALYZING...' : 'FRAME FROZEN'}</span>
+                  {analysisResult && (
+                    <span className="text-[10px] text-emerald-300 border-l border-white/20 pl-2">
+                      {analysisResult.detectorModel} · {analysisResult.numDetections} obj · {analysisResult.processingTimeMs}ms
+                    </span>
+                  )}
+                  <button
+                    onClick={() => setIsInspectionMinimized(prev => !prev)}
+                    className="text-slate-300 hover:text-white px-1 text-[11px] cursor-pointer"
+                    title={isInspectionMinimized ? 'Show detection details' : 'Hide details'}
+                  >
+                    <i className={`ti ${isInspectionMinimized ? 'ti-chevron-down' : 'ti-chevron-up'}`} />
+                  </button>
+                  <button
+                    onClick={handleCaptureSingleFrame}
+                    className="bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 px-2 py-0.5 rounded-full text-[11px] border border-amber-400/40 transition-colors cursor-pointer"
+                  >
+                    Resume Live
+                  </button>
+                </div>
+
+                {!isInspectionMinimized && (stepInfo || analysisResult?.alertTriggered) && (
+                  <div className="flex items-center gap-2 bg-black/80 border border-white/15 rounded-lg px-3 py-1 text-[11px] font-mono text-slate-200 shadow-lg backdrop-blur-md">
+                    {stepInfo && <span>{stepInfo}</span>}
+                    {analysisResult?.alertTriggered && (
+                      <span className="px-1.5 py-0.5 rounded bg-rose-500/25 text-rose-300 border border-rose-500/40 font-bold">
+                        RULE TRIGGERED{analysisResult.alertType ? ` (${analysisResult.alertType.toUpperCase()})` : ''}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -418,8 +534,8 @@ export const CamViewport: React.FC = () => {
               if (isCurrentCamWebcam && activeStreamRef) {
                 (activeStreamRef as any).current = el;
               }
-              if (el && webcamStream && el.srcObject !== webcamStream) {
-                el.srcObject = webcamStream;
+              if (el && activeCamStream && el.srcObject !== activeCamStream) {
+                el.srcObject = activeCamStream;
                 el.play().catch(() => {});
               }
             }}
@@ -429,11 +545,28 @@ export const CamViewport: React.FC = () => {
             autoPlay
             playsInline
             muted
-            className={`absolute inset-0 w-full h-full object-cover z-0 ${isCurrentCamWebcam ? 'block' : 'hidden'}`}
+            className={`absolute inset-0 w-full h-full object-cover z-0 ${isCurrentCamWebcam && !localVideoUrl ? 'block' : 'hidden'}`}
           />
 
+          {/* Local Video File Stream (added via Camera Wall) */}
+          {localVideoUrl && cam.online && (
+            <video
+              ref={el => {
+                if (activeStreamRef) {
+                  (activeStreamRef as any).current = el;
+                }
+              }}
+              src={localVideoUrl}
+              autoPlay
+              loop
+              playsInline
+              muted
+              className="absolute inset-0 w-full h-full object-cover z-0"
+            />
+          )}
+
           {/* Hardware Webcam Activation Prompt (Required because modern browsers block camera access on page load without user click) */}
-          {cam.online && isCurrentCamWebcam && !isHardwareWebcam && !frozenFrameUrl && (
+          {cam.online && isCurrentCamWebcam && !hasActiveCamStream && !frozenFrameUrl && (
             <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-black/65 backdrop-blur-xs p-6 text-center select-none">
               <div className="w-16 h-16 rounded-2xl bg-teal-500/15 border border-teal-500/40 text-teal-300 flex items-center justify-center text-3xl mb-3 shadow-[0_0_24px_rgba(20,184,166,0.25)]">
                 <i className="ti ti-camera" />
@@ -456,8 +589,8 @@ export const CamViewport: React.FC = () => {
             </div>
           )}
 
-          {/* Live MJPEG Stream for RTSP feeds from FastAPI Backend */}
-          {!isCurrentCamWebcam && cam.online && (
+          {/* Live MJPEG Stream for RTSP / Fixture feeds from FastAPI Backend */}
+          {!isCurrentCamWebcam && !localVideoUrl && cam.online && (
             <img
               ref={el => {
                 if (!isCurrentCamWebcam && activeStreamRef) {
@@ -478,7 +611,7 @@ export const CamViewport: React.FC = () => {
           )}
 
           {/* SVG Illustrated Fallback Scene */}
-          {!isCurrentCamWebcam && cam.online && (
+          {!isCurrentCamWebcam && !localVideoUrl && cam.online && (
             <div
               id={`svg-fb-${cam.id}`}
               className="absolute inset-0 z-0 hidden"
@@ -536,7 +669,7 @@ export const CamViewport: React.FC = () => {
           )}
 
           {/* Real-time Bounding Boxes Layer */}
-          {cam.online && displayedBoxes.map((b, i) => (
+          {cam.online && !frozenFrameUrl && displayedBoxes.map((b, i) => (
             <div
               key={i}
               className={`dbox ${b.class === 'watchlist' ? 'watchlist' : (b.friendly ? 'friendly' : (b.watch ? 'threat' : ''))}`}
@@ -553,7 +686,7 @@ export const CamViewport: React.FC = () => {
           ))}
 
           {/* Watchlist Match Floating Alert Banner */}
-          {cam.online && displayedBoxes.some(b => b.class === 'watchlist') && (
+          {cam.online && !frozenFrameUrl && displayedBoxes.some(b => b.class === 'watchlist') && (
             <div className="absolute top-12 left-3 z-10 px-3 py-1.5 rounded-lg bg-cyan-950/90 border border-cyan-400 text-cyan-200 text-xs font-bold flex items-center gap-2 shadow-[0_0_16px_rgba(6,182,212,0.5)] animate-pulse">
               <span className="w-2 h-2 rounded-full bg-cyan-400 animate-ping" />
               <span>WATCHLIST PERSON FOUND · REFERENCE MATCHED</span>
@@ -581,9 +714,15 @@ export const CamViewport: React.FC = () => {
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5 text-[11px] text-txt-muted truncate">
-            <i className="ti ti-map-pin text-primary" />
-            <span className="truncate">{cam.location}</span>
+          <div className="flex items-center gap-3 text-[11px] text-txt-muted truncate">
+            <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded bg-primary-surface/70 text-primary font-mono text-[10px] font-semibold">
+              <i className="ti ti-cpu text-xs" />
+              <span>{detectorEngine}</span>
+            </span>
+            <span className="flex items-center gap-1.5 truncate">
+              <i className="ti ti-map-pin text-primary" />
+              <span className="truncate">{cam.location}</span>
+            </span>
           </div>
         </div>
       </div>

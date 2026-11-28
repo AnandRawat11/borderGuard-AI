@@ -4,10 +4,12 @@ import { getSceneSvg } from '../../services/mockScenes';
 import { api } from '../../services/api';
 
 export const FullscreenModal: React.FC = () => {
-  const { fullscreenCamId, closeFullscreen, cams, webcamStream, isCamWebcamActive, streamUrls } = useApp();
+  const { fullscreenCamId, closeFullscreen, cams, webcamStream, localStreams, localVideoUrls, isCamWebcamActive, streamUrls, liveDetections, cameraDetections } = useApp();
   const fsVideoRef = useRef<HTMLVideoElement>(null);
 
   const cam = cams.find(c => c.id === fullscreenCamId);
+  const activeFsStream = cam ? (localStreams[cam.id] || webcamStream) : webcamStream;
+  const fsVideoUrl = cam ? localVideoUrls[cam.id] : undefined;
 
   useEffect(() => {
     if (!fullscreenCamId) return;
@@ -19,13 +21,13 @@ export const FullscreenModal: React.FC = () => {
   }, [fullscreenCamId, closeFullscreen]);
 
   useEffect(() => {
-    if (fsVideoRef.current && webcamStream && isCamWebcamActive(cam?.id)) {
-      if (fsVideoRef.current.srcObject !== webcamStream) {
-        fsVideoRef.current.srcObject = webcamStream;
+    if (fsVideoRef.current && activeFsStream && isCamWebcamActive(cam?.id)) {
+      if (fsVideoRef.current.srcObject !== activeFsStream) {
+        fsVideoRef.current.srcObject = activeFsStream;
       }
       fsVideoRef.current.play().catch(() => {});
     }
-  }, [webcamStream, fullscreenCamId, cam, isCamWebcamActive]);
+  }, [activeFsStream, fullscreenCamId, cam, isCamWebcamActive]);
 
   if (!fullscreenCamId || !cam) return null;
 
@@ -60,7 +62,16 @@ export const FullscreenModal: React.FC = () => {
       <div className="flex-1 relative bg-ink-950 overflow-hidden">
         {cam.online ? (
           <>
-            {isCurrentCamWebcam ? (
+            {fsVideoUrl ? (
+              <video
+                src={fsVideoUrl}
+                autoPlay
+                loop
+                playsInline
+                muted
+                className="w-full h-full object-cover"
+              />
+            ) : isCurrentCamWebcam ? (
               <video
                 ref={fsVideoRef}
                 autoPlay
@@ -92,6 +103,22 @@ export const FullscreenModal: React.FC = () => {
             )}
             <div className="cv-vignette absolute inset-0 pointer-events-none" />
             <div className="scanlines absolute inset-0 pointer-events-none" />
+
+            {(isCurrentCamWebcam ? liveDetections : (cameraDetections[cam.id] || [])).map((b, i) => (
+              <div
+                key={i}
+                className={`dbox ${b.class === 'watchlist' ? 'watchlist' : (b.friendly ? 'friendly' : (b.watch ? 'threat' : ''))}`}
+                style={{
+                  left: `${b.left}%`,
+                  top: `${b.top}%`,
+                  width: `${b.w}%`,
+                  height: `${b.h}%`,
+                  zIndex: 5
+                }}
+              >
+                <div className="dbox-tag">{b.label}</div>
+              </div>
+            ))}
 
             {/* OSD */}
             <div className="absolute top-16 left-5 font-mono font-bold text-sm text-white/90 drop-shadow">

@@ -6,26 +6,19 @@ import { getSceneSvg } from '../../services/mockScenes';
 import { Camera, DetectionBox } from '../../types';
 import { SpatialOverlay, SPATIAL_SPRING } from '../Spatial/MotionPrimitives';
 
-interface CustomFeed {
-  id: string;
-  type: 'cam' | 'rtsp' | 'file' | 'demo';
-  name: string;
-  url?: string;
-  file?: File;
-  streamObject?: MediaStream;
-  isSimulated?: boolean;
-}
-
 interface HardwareCameraCardProps {
   c: Camera;
   isWebcam: boolean;
   fpsVal: number;
   webcamStream: MediaStream | null;
+  localStream?: MediaStream;
+  localVideoUrl?: string;
   isHardwareWebcam: boolean;
   startWebcam: () => void;
   streamUrl: string;
   onSnapshot: (name: string, element: HTMLVideoElement | HTMLCanvasElement | HTMLImageElement | null) => void;
   onFullscreen: (id: string) => void;
+  onRemove?: (cam: Camera) => void;
   liveDetections?: DetectionBox[];
 }
 
@@ -34,15 +27,20 @@ const HardwareCameraCard: React.FC<HardwareCameraCardProps> = ({
   isWebcam,
   fpsVal,
   webcamStream,
+  localStream,
+  localVideoUrl,
   isHardwareWebcam,
   startWebcam,
   streamUrl,
   onSnapshot,
   onFullscreen,
+  onRemove,
   liveDetections,
 }) => {
   const imgRef = useRef<HTMLImageElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const activeStream = localStream || webcamStream;
+  const hasStreamOrLocal = Boolean(localStream || isHardwareWebcam);
 
   return (
     <div
@@ -50,29 +48,72 @@ const HardwareCameraCard: React.FC<HardwareCameraCardProps> = ({
     >
       {/* OSD TOP */}
       <div className="absolute top-0 left-0 right-0 z-10 p-2.5 bg-gradient-to-b from-[#050d17]/85 to-transparent flex items-center justify-between text-white font-mono text-[10.5px] pointer-events-none drop-shadow">
-        <div className="flex items-center gap-2">
-          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[9px] font-bold tracking-wider ${
+        <div className="flex items-center gap-2 min-w-0">
+          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[9px] font-bold tracking-wider shrink-0 ${
             c.online ? 'bg-emerald-500/80 text-white animate-pulse' : 'bg-rose-500/80 text-white'
           }`}>
             <span className="w-1.5 h-1.5 rounded-full bg-white" />
-            {c.online ? (isWebcam ? 'AI LIVE' : 'LIVE') : 'OFFLINE'}
+            {c.online ? (localVideoUrl ? 'FILE' : isWebcam ? 'AI LIVE' : 'LIVE') : 'OFFLINE'}
           </span>
-          <span className="font-bold">{c.name}</span>
+          <span className="font-bold truncate">{c.name}</span>
         </div>
-        <time className="tabular-nums text-slate-300">
-          {new Date().toLocaleTimeString('en-GB')}
-        </time>
+        <div className="flex items-center gap-1.5 shrink-0 pointer-events-auto">
+          <time className="tabular-nums text-slate-300 pointer-events-none">
+            {new Date().toLocaleTimeString('en-GB')}
+          </time>
+          {onRemove && (
+            <button
+              type="button"
+              onClick={e => {
+                e.stopPropagation();
+                onRemove(c);
+              }}
+              title={`Remove ${c.name}`}
+              aria-label={`Remove ${c.name}`}
+              className="w-6 h-6 rounded-md bg-rose-500/20 hover:bg-rose-600 text-rose-200 hover:text-white border border-rose-400/30 flex items-center justify-center text-xs transition-colors cursor-pointer"
+            >
+              <i className="ti ti-trash" aria-hidden="true" />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* VIDEO / STREAM VIEW */}
       {c.online ? (
-        isWebcam ? (
+        localVideoUrl ? (
+          <>
+            <video
+              ref={videoRef}
+              src={localVideoUrl}
+              autoPlay
+              loop
+              playsInline
+              muted
+              className="absolute inset-0 w-full h-full object-cover"
+            />
+            {liveDetections && liveDetections.map((b, i) => (
+              <div
+                key={i}
+                className={`dbox ${b.class === 'watchlist' ? 'watchlist' : (b.friendly ? 'friendly' : (b.watch ? 'threat' : ''))}`}
+                style={{
+                  left: `${b.left}%`,
+                  top: `${b.top}%`,
+                  width: `${b.w}%`,
+                  height: `${b.h}%`,
+                  zIndex: 3
+                }}
+              >
+                <div className="dbox-tag">{b.label}</div>
+              </div>
+            ))}
+          </>
+        ) : isWebcam ? (
           <>
             <video
               ref={el => {
                 videoRef.current = el;
-                if (el && webcamStream && el.srcObject !== webcamStream) {
-                  el.srcObject = webcamStream;
+                if (el && activeStream && el.srcObject !== activeStream) {
+                  el.srcObject = activeStream;
                   el.play().catch(() => {});
                 }
               }}
@@ -107,7 +148,7 @@ const HardwareCameraCard: React.FC<HardwareCameraCardProps> = ({
                 <span>WATCHLIST PERSON FOUND</span>
               </div>
             )}
-            {!isHardwareWebcam && (
+            {!hasStreamOrLocal && (
               <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-black/60 p-3 text-center">
                 <button
                   onClick={(e) => {
@@ -183,7 +224,7 @@ const HardwareCameraCard: React.FC<HardwareCameraCardProps> = ({
       {/* HOVER ACTION TOOLBAR */}
       <div className="absolute right-2 bottom-2 z-20 flex items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
         <button
-          onClick={() => onSnapshot(c.name, isWebcam ? videoRef.current : imgRef.current)}
+          onClick={() => onSnapshot(c.name, (localVideoUrl || isWebcam) ? videoRef.current : imgRef.current)}
           title="Forensic Snapshot"
           className="w-7 h-7 rounded-lg bg-[#0b1e34]/90 hover:bg-[#2e18dc] text-white flex items-center justify-center text-xs transition-colors shadow-xs"
         >
@@ -196,150 +237,47 @@ const HardwareCameraCard: React.FC<HardwareCameraCardProps> = ({
         >
           <i className="ti ti-maximize" aria-hidden="true" />
         </button>
+        {onRemove && (
+          <button
+            onClick={() => onRemove(c)}
+            title="Remove Camera Feed"
+            className="w-7 h-7 rounded-lg bg-[#0b1e34]/90 hover:bg-rose-600 text-white flex items-center justify-center text-xs transition-colors shadow-xs"
+          >
+            <i className="ti ti-trash" aria-hidden="true" />
+          </button>
+        )}
       </div>
     </div>
   );
 };
-
-interface CustomFeedCardProps {
-  feed: CustomFeed;
-  fallbackStreamUrl: string;
-  onSnapshot: (name: string, element: HTMLVideoElement | HTMLCanvasElement | HTMLImageElement | null) => void;
-  onRemove: (feedId: string) => void;
-  onCanvasRef: (canvas: HTMLCanvasElement | null) => void;
-}
-
-const CustomFeedCard: React.FC<CustomFeedCardProps> = ({
-  feed,
-  fallbackStreamUrl,
-  onSnapshot,
-  onRemove,
-  onCanvasRef,
-}) => {
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const imgRef = useRef<HTMLImageElement | null>(null);
-
-  return (
-    <div
-      className="group relative aspect-video rounded-xl overflow-hidden bg-[#050d17] border border-border-strong hover:border-primary hover:shadow-elevated transition-all"
-    >
-      {/* OSD TOP */}
-      <div className="absolute top-0 left-0 right-0 z-10 p-2.5 bg-gradient-to-b from-[#050d17]/85 to-transparent flex items-center justify-between text-white font-mono text-[10.5px] pointer-events-none drop-shadow">
-        <div className="flex items-center gap-2">
-          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[9px] font-bold tracking-wider ${
-            feed.type === 'demo'
-              ? 'bg-amber-500/80 text-white'
-              : feed.type === 'file'
-              ? 'bg-blue-500/80 text-white'
-              : 'bg-emerald-500/80 text-white animate-pulse'
-          }`}>
-            <span className="w-1.5 h-1.5 rounded-full bg-white" />
-            {feed.type.toUpperCase()}
-          </span>
-          <span className="font-bold truncate max-w-[140px]">{feed.name}</span>
-        </div>
-        <time className="tabular-nums text-slate-300">
-          {new Date().toLocaleTimeString('en-GB')}
-        </time>
-      </div>
-
-      {/* FEED CONTENT */}
-      {feed.type === 'demo' ? (
-        <canvas
-          ref={el => {
-            canvasRef.current = el;
-            onCanvasRef(el);
-          }}
-          width={640}
-          height={360}
-          className="absolute inset-0 w-full h-full object-cover block"
-        />
-      ) : feed.type === 'cam' ? (
-        <video
-          ref={el => {
-            videoRef.current = el;
-            if (el && feed.streamObject) el.srcObject = feed.streamObject;
-          }}
-          autoPlay
-          playsInline
-          muted
-          className="absolute inset-0 w-full h-full object-cover"
-        />
-      ) : feed.type === 'rtsp' ? (
-        <div className="absolute inset-0 bg-[#06121e] flex items-center justify-center overflow-hidden">
-          <img
-            ref={imgRef}
-            src={feed.url && feed.url.startsWith('http') ? feed.url : fallbackStreamUrl}
-            alt={feed.name}
-            className="w-full h-full object-cover"
-            onError={e => {
-              (e.currentTarget as HTMLElement).style.display = 'none';
-              const fb = (e.currentTarget.parentElement as HTMLElement)?.querySelector('.rtsp-fallback');
-              if (fb) (fb as HTMLElement).style.display = 'flex';
-            }}
-          />
-          <div className="rtsp-fallback absolute inset-0 hidden flex-col items-center justify-center p-4 text-center bg-[#071322]">
-            <div className="w-10 h-10 rounded-xl bg-purple-500/15 border border-purple-500/30 text-purple-400 flex items-center justify-center text-lg mb-2">
-              <i className="ti ti-player-play" aria-hidden="true" />
-            </div>
-            <b className="text-xs font-bold text-white font-mono">{feed.name}</b>
-            <small className="text-[11px] text-slate-400 font-mono mt-1 max-w-[240px] truncate">{feed.url}</small>
-            <span className="mt-2 text-[10px] text-emerald-400 bg-emerald-950/60 border border-emerald-500/30 px-2 py-0.5 rounded-full font-bold">
-              RTSP Link Registered
-            </span>
-          </div>
-        </div>
-      ) : (
-        <video
-          ref={videoRef}
-          src={feed.url}
-          autoPlay
-          playsInline
-          loop
-          muted
-          className="absolute inset-0 w-full h-full object-cover"
-        />
-      )}
-
-      {/* OSD BOTTOM */}
-      <div className="absolute bottom-0 left-0 right-0 z-10 p-2 bg-gradient-to-t from-[#050d17]/85 to-transparent flex items-center justify-between text-slate-300 font-mono text-[9.5px] pointer-events-none">
-        <span>{feed.type === 'file' ? 'LOCAL MP4 STREAM' : 'ACTIVE INGEST'}</span>
-        <span className="tabular-nums text-cyan-300">640×360</span>
-      </div>
-
-      {/* HOVER TOOLBAR */}
-      <div className="absolute right-2 bottom-2 z-20 flex items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
-        <button
-          onClick={() => {
-            const targetEl = feed.type === 'demo' ? canvasRef.current : feed.type === 'rtsp' ? imgRef.current : videoRef.current;
-            onSnapshot(feed.name, targetEl);
-          }}
-          title="Forensic Snapshot"
-          className="w-7 h-7 rounded-lg bg-[#0b1e34]/90 hover:bg-[#2e18dc] text-white flex items-center justify-center text-xs transition-colors shadow-xs"
-        >
-          <i className="ti ti-camera" aria-hidden="true" />
-        </button>
-        <button
-          onClick={() => onRemove(feed.id)}
-          title="Remove Feed"
-          className="w-7 h-7 rounded-lg bg-[#0b1e34]/90 hover:bg-rose-600 text-white flex items-center justify-center text-xs transition-colors shadow-xs"
-        >
-          <i className="ti ti-x" aria-hidden="true" />
-        </button>
-      </div>
-    </div>
-  );
-};
-
 
 export const CameraGrid: React.FC = () => {
-  const { cams, activeCamId, alerts, webcamStream, webcamFps, isCamWebcamActive, isHardwareWebcam, startWebcam, openFullscreen, metrics, showNotice, streamUrls, liveDetections, addCamera } = useApp();
+  const {
+    cams,
+    activeCamId,
+    alerts,
+    webcamStream,
+    webcamFps,
+    isCamWebcamActive,
+    isHardwareWebcam,
+    startWebcam,
+    openFullscreen,
+    metrics,
+    showNotice,
+    streamUrls,
+    liveDetections,
+    cameraDetections,
+    addCamera,
+    removeCamera,
+    localStreams,
+    localVideoUrls,
+    addLocalCameraFeed,
+    clearLocalCameraFeeds
+  } = useApp();
 
   const [layout, setLayout] = useState<'2:4' | '3:6' | '3:9' | '4:12'>('2:4');
-  const [customFeeds, setCustomFeeds] = useState<CustomFeed[]>([]);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
-  const [modalTab, setModalTab] = useState<'cam' | 'rtsp' | 'file' | 'demo'>('cam');
+  const [modalTab, setModalTab] = useState<'cam' | 'rtsp' | 'file'>('cam');
   const [availableDevices, setAvailableDevices] = useState<MediaDeviceInfo[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
 
@@ -349,7 +287,6 @@ export const CameraGrid: React.FC = () => {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const wallRef = useRef<HTMLDivElement>(null);
-  const simCanvasRefs = useRef<Record<string, HTMLCanvasElement | null>>({});
 
   const [cols, maxCapacity] = layout.split(':').map(Number);
 
@@ -367,12 +304,13 @@ export const CameraGrid: React.FC = () => {
   }, []);
 
   // Compute feed counts
-  const totalActiveOnWall = cams.length + customFeeds.length;
+  const hasLocalFeeds = cams.some(c => c.isLocal);
+  const totalActiveOnWall = cams.length;
   const connectedCamsCount = cams.filter(c => c.online).length;
-  const rtspStreamsCount = cams.filter(c => c.sourceType === 'rtsp' || !!c.rtspUrl).length + customFeeds.filter(f => f.type === 'rtsp').length;
-  const simulatedOrFilesCount = customFeeds.filter(f => f.type === 'file' || f.type === 'demo').length;
+  const rtspStreamsCount = cams.filter(c => c.sourceType === 'rtsp' || !!c.rtspUrl).length;
+  const simulatedOrFilesCount = cams.filter(c => c.sourceType === 'file').length;
 
-  // Add webcam feed
+  // Add webcam feed (promoted into shared AppContext so Live Monitor sees it immediately)
   const handleAddCamera = async (deviceId?: string) => {
     if (!navigator.mediaDevices?.getUserMedia) {
       showNotice('error', 'Camera access requires https:// or localhost environment.');
@@ -384,28 +322,26 @@ export const CameraGrid: React.FC = () => {
         audio: false
       });
       const track = stream.getVideoTracks()[0];
-      const newFeed: CustomFeed = {
-        id: `webcam-${Date.now()}`,
+      const added = addLocalCameraFeed({
         type: 'cam',
-        name: track.label || `Live Hardware Camera #${customFeeds.length + 1}`,
-        streamObject: stream
-      };
-      setCustomFeeds(prev => [...prev, newFeed]);
+        name: track.label || `Live Hardware Camera #${cams.length + 1}`,
+        stream
+      });
       setIsAddModalOpen(false);
-      showNotice('success', `Added camera: ${newFeed.name}`);
+      showNotice('success', `Added camera: ${added.name}`);
     } catch (e: any) {
       showNotice('error', `Camera access error: ${e.message}`);
     }
   };
 
-  // Add RTSP feed (registers with backend ingestion worker for live video streaming)
+  // Add RTSP feed (registers with backend ingestion worker; falls back to shared AppContext local camera if unauthenticated)
   const handleAddRtsp = async () => {
     const rawUrl = rtspUrl.trim();
     if (!rawUrl) {
       showNotice('error', 'Please enter your RTSP stream address.');
       return;
     }
-    const camName = rtspName.trim() || `RTSP Stream #${cams.length + customFeeds.length + 1}`;
+    const camName = rtspName.trim() || `RTSP Stream #${cams.length + 1}`;
     try {
       const newCam = await addCamera({
         name: camName,
@@ -419,41 +355,36 @@ export const CameraGrid: React.FC = () => {
       setRtspUrl('');
       showNotice('success', `RTSP Camera registered & activated: ${newCam.name}`);
     } catch {
-      // If backend registration fails or demo offline, add to custom feeds
-      const newFeed: CustomFeed = {
-        id: `rtsp-${Date.now()}`,
+      const added = addLocalCameraFeed({
         type: 'rtsp',
         name: camName,
-        url: rawUrl
-      };
-      setCustomFeeds(prev => [...prev, newFeed]);
+        rtspUrl: rawUrl
+      });
       setIsAddModalOpen(false);
       setRtspName('');
       setRtspUrl('');
-      showNotice('success', `Added RTSP stream: ${newFeed.name}`);
+      showNotice('success', `Added RTSP stream: ${added.name}`);
     }
   };
 
-  // Add local video file
+  // Add local video file (promoted into shared AppContext so Live Monitor plays & analyzes it)
   const handleAddFiles = (files: FileList | null) => {
     if (!files || files.length === 0) return;
-    const newItems: CustomFeed[] = [];
+    let addedCount = 0;
     for (let i = 0; i < files.length; i++) {
       const f = files[i];
       if (f.type.startsWith('video/')) {
-        newItems.push({
-          id: `file-${Date.now()}-${i}`,
+        addLocalCameraFeed({
           type: 'file',
           name: f.name,
-          url: URL.createObjectURL(f),
-          file: f
+          url: URL.createObjectURL(f)
         });
+        addedCount++;
       }
     }
-    if (newItems.length > 0) {
-      setCustomFeeds(prev => [...prev, ...newItems]);
+    if (addedCount > 0) {
       setIsAddModalOpen(false);
-      showNotice('success', `Added ${newItems.length} video file(s) to grid.`);
+      showNotice('success', `Added ${addedCount} video file(s) to Live Monitor & Wall.`);
     } else {
       showNotice('error', 'Please select valid video files (MP4, WebM, MOV).');
     }
@@ -490,24 +421,16 @@ export const CameraGrid: React.FC = () => {
     }
   };
 
-  const handleRemoveCustomFeed = (feedId: string) => {
-    const feed = customFeeds.find(f => f.id === feedId);
-    if (feed?.streamObject) {
-      feed.streamObject.getTracks().forEach(t => t.stop());
+  const handleRemoveFeed = async (cam: Camera) => {
+    try {
+      await removeCamera(cam.id);
+    } catch {
+      // Error notice already shown by removeCamera
     }
-    if (feed?.url && feed.type === 'file') {
-      URL.revokeObjectURL(feed.url);
-    }
-    setCustomFeeds(prev => prev.filter(f => f.id !== feedId));
-    showNotice('success', 'Feed removed from wall.');
   };
 
   const handleStopAll = () => {
-    customFeeds.forEach(f => {
-      if (f.streamObject) f.streamObject.getTracks().forEach(t => t.stop());
-      if (f.url && f.type === 'file') URL.revokeObjectURL(f.url);
-    });
-    setCustomFeeds([]);
+    clearLocalCameraFeeds();
     showNotice('success', 'All custom streams halted.');
   };
 
@@ -632,7 +555,7 @@ export const CameraGrid: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2 ml-auto">
-          {customFeeds.length > 0 && (
+          {hasLocalFeeds && (
             <button
               onClick={handleStopAll}
               className="px-3 py-1.5 rounded-[10px] border border-border-default bg-surface/75 text-xs font-bold text-status-danger hover:bg-status-danger-surface transition-colors"
@@ -661,7 +584,7 @@ export const CameraGrid: React.FC = () => {
             gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`
           }}
         >
-          {/* 1. SECTOR HARDWARE CAMERAS */}
+          {/* 1. SECTOR & LOCAL CAMERAS */}
           {cams.map(c => {
             const isWebcam = isCamWebcamActive(c.id);
             const fpsVal = isWebcam ? (webcamFps || 0) : !c.online ? 0 : (metrics?.cameraTelemetry?.[c.id]?.fps ?? c.fps);
@@ -673,29 +596,18 @@ export const CameraGrid: React.FC = () => {
                 isWebcam={isWebcam}
                 fpsVal={fpsVal}
                 webcamStream={webcamStream}
+                localStream={localStreams[c.id]}
+                localVideoUrl={localVideoUrls[c.id]}
                 isHardwareWebcam={isHardwareWebcam}
                 startWebcam={startWebcam}
                 streamUrl={streamUrls[c.id] || api.getStreamUrl(c.id)}
                 onSnapshot={handleSnapshot}
                 onFullscreen={openFullscreen}
-                liveDetections={c.id === activeCamId || isWebcam ? liveDetections : []}
+                onRemove={handleRemoveFeed}
+                liveDetections={isWebcam ? liveDetections : (cameraDetections[c.id] || [])}
               />
             );
           })}
-
-          {/* 2. CUSTOM FEEDS */}
-          {customFeeds.map(feed => (
-            <CustomFeedCard
-              key={feed.id}
-              feed={feed}
-              fallbackStreamUrl={streamUrls['cam-2'] || api.getStreamUrl('cam-2')}
-              onSnapshot={handleSnapshot}
-              onRemove={handleRemoveCustomFeed}
-              onCanvasRef={el => {
-                simCanvasRefs.current[feed.id] = el;
-              }}
-            />
-          ))}
 
           {/* 3. EMPTY SLOTS */}
           {Array.from({ length: emptySlotsCount }).map((_, i) => (

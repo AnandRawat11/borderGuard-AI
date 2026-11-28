@@ -1,4 +1,4 @@
-import { Camera, Alert, FenceRule, AlertState, WatchlistEntry, FeatureFlag } from '../types';
+import { Camera, Alert, FenceRule, AlertState, WatchlistEntry, FeatureFlag, DetectionBox } from '../types';
 
 const getHost = (): string => {
   if (typeof window !== 'undefined' && window.location && window.location.hostname) {
@@ -206,6 +206,8 @@ export interface MetricsResponse {
     inferenceLatencyMs: number;
     queue: Record<string, any>;
     lastError?: string | null;
+    detectorError?: string | null;
+    detections?: DetectionBox[];
   }>;
 }
 
@@ -259,11 +261,13 @@ export interface SingleFrameDetection {
   confidence: number;
   box: [number, number, number, number];
   normalizedBox: [number, number, number, number];
+  trackId?: string | null;
   personType?: string;
   isFriendly?: boolean;
   uniformPattern?: string;
   camoScore?: number;
   textureVar?: number;
+  provenance?: string;
 }
 
 export interface SingleFrameAnalysis {
@@ -275,7 +279,20 @@ export interface SingleFrameAnalysis {
   alertId?: string | null;
   alertType?: string | null;
   processingTimeMs: number;
+  detectorAvailable?: boolean;
+  detectorError?: string | null;
   detectorModel: string;
+}
+
+export interface CameraDetectionsResponse {
+  camId: string;
+  detections: DetectionBox[];
+  fps: number;
+  inferenceLatencyMs: number;
+  detectorAvailable: boolean;
+  detectorError?: string | null;
+  lastError?: string | null;
+  updatedAt: number;
 }
 
 export const api = {
@@ -404,7 +421,9 @@ export const api = {
       inferenceLatencyMs: Number(item.inferenceLatencyMs ?? item.inference_latency_ms ?? 0),
       processedFrames: Number(item.processedFrames ?? item.processed_frames ?? 0),
       queue: item.queue || {},
-      lastError: item.lastError ?? item.last_error ?? null
+      lastError: item.lastError ?? item.last_error ?? null,
+      detectorError: item.detectorError ?? item.detector_error ?? null,
+      detections: Array.isArray(item.detections) ? item.detections : undefined
     }]));
     return {
       ...data,
@@ -966,6 +985,14 @@ export const api = {
       headers
     });
     if (!res.ok) throw new Error('Failed to step frame');
+    return res.json();
+  },
+
+  async getCameraDetections(camId: string, token?: string): Promise<CameraDetectionsResponse> {
+    const headers: Record<string, string> = {};
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    const res = await fetch(`${API_BASE}/api/cameras/${encodeURIComponent(camId)}/detections`, { headers });
+    if (!res.ok) throw new Error('Failed to fetch camera detections');
     return res.json();
   },
 

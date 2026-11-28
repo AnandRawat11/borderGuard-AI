@@ -146,13 +146,16 @@ class VideoCaptureWorker:
         self.cap = None
         self._cap_lock = threading.Lock()
         self.last_frame_bytes: Optional[bytes] = None
+        self.last_frame_shape: Tuple[int, int] = (360, 640)
         self.last_detections: List[Dict[str, Any]] = []
         self.last_tracks: List[Track] = []
+        self.last_updated_at: float = 0.0
         self.fps = 0.0
         self.inference_latency_ms = 0.0
         self.last_error: Optional[str] = None
         self.last_detector_error: Optional[str] = None
         self.processed_frames = 0
+        self.inference_stride = max(1, int(os.getenv("IBVAP_INFERENCE_STRIDE", "2")))
         
         self._capture_thread: Optional[threading.Thread] = None
         self._process_thread: Optional[threading.Thread] = None
@@ -266,14 +269,24 @@ class VideoCaptureWorker:
                 self.last_error = None
                 retry_delay = 2.0
                 consecutive_file_failures = 0
+                is_local_file = os.path.exists(self.source_uri)
+                src_fps = 0.0
+                if is_local_file:
+                    try:
+                        src_fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+                    except Exception:
+                        src_fps = 0.0
+                target_fps = max(5.0, min(src_fps if src_fps > 0.0 else 30.0, 30.0))
+                frame_interval = 1.0 / target_fps if is_local_file else 0.01
 
                 while self.running and cap.isOpened():
+                    loop_t0 = time.time()
                     ret, frame = cap.read()
                     if not ret:
                         if not self.running:
                             break
                         # For video file fixture, loop back to beginning
-                        if os.path.exists(self.source_uri):
+                        if is_local_file:
                             consecutive_file_failures += 1
                             if consecutive_file_failures > 3:
                                 self.last_error = "Fixture stream read failed repeatedly; reopening"
@@ -292,7 +305,10 @@ class VideoCaptureWorker:
 
                     consecutive_file_failures = 0
                     self.queue.push(frame, time.time())
-                    time.sleep(0.01)  # yield to allow processing
+                    elapsed_read = time.time() - loop_t0
+                    sleep_time = frame_interval - elapsed_read
+                    if sleep_time > 0.001:
+                        time.sleep(sleep_time)  # FPS-paced yield to prevent busy-spin & CPU heat
 
             except Exception as e:
                 safe_err = _sanitize_error_message(str(e), self.source_uri)
@@ -328,88 +344,93 @@ class VideoCaptureWorker:
 
                 frame, frame_ts = item
                 h, w = frame.shape[:2]
+                self.last_frame_shape = (h, w)
 
-                # Run detector — distinguish real inference from failure/unavailability
-                t0 = time.time()
-                detections: List[Dict[str, Any]] = []
-                inference_error = False
-                is_local_fixture = bool(self.source_uri and os.path.exists(self.source_uri))
-
-                if self.detector.is_loaded:
-                    try:
-                        detections = self.detector.detect(frame)
-                        self.last_detector_error = None
-                        if self.last_error and self.last_error.startswith("Detector "):
-                            self.last_error = None
-                    except Exception as det_err:
-                        inference_error = True
-                        err_msg = _sanitize_error_message(str(det_err), self.source_uri)
-                        self.last_detector_error = err_msg
-                        self.last_error = f"Detector inference error: {err_msg}"
-                        logger.warning(f"[DETECTOR] Inference error on {self.cam_id}: {err_msg}")
-                else:
-                    self.last_detector_error = "Detector model not loaded"
-                    if not is_local_fixture:
-                        self.last_error = "Detector model not loaded"
-
-                # Deterministic fixture videos contain a high-saturation green
-                # subject. If the model is unavailable or produced no result
-                # for a fixture frame (without an inference crash), use the
-                # clearly-marked simulation fixture fallback.
-                if not detections and not inference_error and is_local_fixture:
-                    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-                    mask = cv2.inRange(hsv, np.array([35, 80, 80]), np.array([85, 255, 255]))
-                    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-                    for cnt in contours:
-                        if cv2.contourArea(cnt) > 100:
-                            bx, by, bw, bh = cv2.boundingRect(cnt)
-                            x1, y1, x2, y2 = bx, by, bx + bw, by + bh
-                            detections.append({
-                                "class_name": "person",
-                                "confidence": 0.92,
-                                "box": [x1, y1, x2, y2],
-                                "norm_box": [
-                                    round(max(0.0, min(1.0, x1 / w)), 4),
-                                    round(max(0.0, min(1.0, y1 / h)), 4),
-                                    round(max(0.0, min(1.0, x2 / w)), 4),
-                                    round(max(0.0, min(1.0, y2 / h)), 4),
-                                ],
-                                "box_px": [bx, by, bw, bh],
-                                "provenance": "simulation",
-                            })
-
-                self.inference_latency_ms = round((time.time() - t0) * 1000.0, 1)
-
-                # Update object tracker in 0-100% image-plane coordinates
-                tracker_dets = _detections_to_tracker_input(detections, w, h)
-                active_tracks = self.tracker.update(tracker_dets)
-                self.last_detections = detections
-                self.last_tracks = active_tracks
-
-                # Encode JPEG for live streaming
+                # Always encode clean frame for live MJPEG streaming
                 success, buf = cv2.imencode('.jpg', frame, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
                 if success:
                     self.last_frame_bytes = buf.tobytes()
 
-                # Evaluate active tracks against DB rules in isolated session
-                if active_tracks:
-                    db = self.session_factory()
-                    try:
-                        from .models import Camera
-                        from .rule_engine import evaluate_weapon_threat_sync
-                        camera = db.query(Camera).filter(Camera.id == self.cam_id).first()
-                        if camera:
-                            for trk in active_tracks:
-                                evaluate_track_against_rules_sync(db, camera, trk, self.last_frame_bytes)
-                                if trk.class_name in ("knife", "scissors", "baseball bat", "weapon"):
-                                    evaluate_weapon_threat_sync(
-                                        db, camera,
-                                        {"class_name": trk.class_name, "confidence": trk.confidence, "box": trk.box},
-                                        track_id=trk.track_id,
-                                        frame_bytes=self.last_frame_bytes
-                                    )
-                    finally:
-                        db.close()
+                is_local_fixture = bool(self.source_uri and os.path.exists(self.source_uri))
+                run_inference = (self.processed_frames % self.inference_stride == 0)
+
+                if run_inference:
+                    # Run detector — distinguish real inference from failure/unavailability
+                    t0 = time.time()
+                    detections: List[Dict[str, Any]] = []
+                    inference_error = False
+
+                    if self.detector.is_loaded:
+                        try:
+                            detections = self.detector.detect(frame)
+                            self.last_detector_error = None
+                            if self.last_error and self.last_error.startswith("Detector "):
+                                self.last_error = None
+                        except Exception as det_err:
+                            inference_error = True
+                            err_msg = _sanitize_error_message(str(det_err), self.source_uri)
+                            self.last_detector_error = err_msg
+                            self.last_error = f"Detector inference error: {err_msg}"
+                            logger.warning(f"[DETECTOR] Inference error on {self.cam_id}: {err_msg}")
+                    else:
+                        self.last_detector_error = "Detector model not loaded"
+                        if not is_local_fixture:
+                            self.last_error = "Detector model not loaded"
+
+                    # Deterministic fixture videos contain a high-saturation green
+                    # subject. If the model is unavailable or produced no result
+                    # for a fixture frame (without an inference crash), use the
+                    # clearly-marked simulation fixture fallback.
+                    if not detections and not inference_error and is_local_fixture:
+                        hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+                        mask = cv2.inRange(hsv, np.array([35, 80, 80]), np.array([85, 255, 255]))
+                        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                        for cnt in contours:
+                            if cv2.contourArea(cnt) > 100:
+                                bx, by, bw, bh = cv2.boundingRect(cnt)
+                                x1, y1, x2, y2 = bx, by, bx + bw, by + bh
+                                detections.append({
+                                    "class_name": "person",
+                                    "confidence": 0.92,
+                                    "box": [x1, y1, x2, y2],
+                                    "norm_box": [
+                                        round(max(0.0, min(1.0, x1 / w)), 4),
+                                        round(max(0.0, min(1.0, y1 / h)), 4),
+                                        round(max(0.0, min(1.0, x2 / w)), 4),
+                                        round(max(0.0, min(1.0, y2 / h)), 4),
+                                    ],
+                                    "box_px": [bx, by, bw, bh],
+                                    "provenance": "simulation",
+                                })
+
+                    self.inference_latency_ms = round((time.time() - t0) * 1000.0, 1)
+
+                    # Update object tracker in 0-100% image-plane coordinates
+                    tracker_dets = _detections_to_tracker_input(detections, w, h)
+                    active_tracks = self.tracker.update(tracker_dets)
+                    self.last_detections = detections
+                    self.last_tracks = active_tracks
+                    self.last_updated_at = time.time()
+
+                    # Evaluate active tracks against DB rules in isolated session
+                    if active_tracks:
+                        db = self.session_factory()
+                        try:
+                            from .models import Camera
+                            from .rule_engine import evaluate_weapon_threat_sync
+                            camera = db.query(Camera).filter(Camera.id == self.cam_id).first()
+                            if camera:
+                                for trk in active_tracks:
+                                    evaluate_track_against_rules_sync(db, camera, trk, self.last_frame_bytes)
+                                    if trk.class_name in ("knife", "scissors", "baseball bat", "weapon"):
+                                        evaluate_weapon_threat_sync(
+                                            db, camera,
+                                            {"class_name": trk.class_name, "confidence": trk.confidence, "box": trk.box},
+                                            track_id=trk.track_id,
+                                            frame_bytes=self.last_frame_bytes
+                                        )
+                        finally:
+                            db.close()
 
                 frame_count += 1
                 self.processed_frames += 1
@@ -423,6 +444,57 @@ class VideoCaptureWorker:
                 # Isolate failure to this frame (FR-1.4)
                 logger.error(f"[WORKER ERROR] Processing frame failed on {self.cam_id}: {e}")
                 time.sleep(0.02)
+
+    def get_serialized_detections(self) -> List[Dict[str, Any]]:
+        """Return latest tracked/detected objects normalized to 0-100% viewport coordinates."""
+        weapon_classes = {"knife", "scissors", "baseball bat", "gun", "pistol", "rifle", "firearm", "weapon"}
+        items: List[Dict[str, Any]] = []
+        tracks = list(self.last_tracks)
+        if tracks:
+            for trk in tracks:
+                bx, by, bw, bh = trk.box
+                cname = (trk.class_name or "object").lower()
+                is_watch = cname in weapon_classes
+                prov = getattr(trk, "provenance", "detector") or "detector"
+                prefix = "[SIM] " if prov in ("simulation", "fixture") else ""
+                conf = float(getattr(trk, "confidence", 0.0) or 0.0)
+                items.append({
+                    "left": round(max(0.0, min(100.0, float(bx))), 2),
+                    "top": round(max(0.0, min(100.0, float(by))), 2),
+                    "w": round(max(0.0, min(100.0, float(bw))), 2),
+                    "h": round(max(0.0, min(100.0, float(bh))), 2),
+                    "class": cname,
+                    "className": cname,
+                    "score": round(conf, 3),
+                    "trackId": trk.track_id,
+                    "provenance": prov,
+                    "watch": is_watch,
+                    "label": f"{prefix}{cname.upper()} {trk.track_id} {conf:.2f}",
+                })
+            return items
+
+        for det in list(self.last_detections):
+            nb = det.get("norm_box")
+            if isinstance(nb, (list, tuple)) and len(nb) == 4:
+                x1, y1, x2, y2 = [float(v) * 100.0 for v in nb]
+                cname = str(det.get("class_name", "object")).lower()
+                is_watch = cname in weapon_classes
+                prov = det.get("provenance", "detector") or "detector"
+                prefix = "[SIM] " if prov in ("simulation", "fixture") else ""
+                conf = float(det.get("confidence", 0.0) or 0.0)
+                items.append({
+                    "left": round(max(0.0, min(100.0, x1)), 2),
+                    "top": round(max(0.0, min(100.0, y1)), 2),
+                    "w": round(max(0.0, min(100.0, x2 - x1)), 2),
+                    "h": round(max(0.0, min(100.0, y2 - y1)), 2),
+                    "class": cname,
+                    "className": cname,
+                    "score": round(conf, 3),
+                    "provenance": prov,
+                    "watch": is_watch,
+                    "label": f"{prefix}{cname.upper()} {conf:.2f}",
+                })
+        return items
 
     def stop(self):
         self.running = False
@@ -806,9 +878,11 @@ def process_single_frame(
     tracker = _standalone_trackers[cam_id]
     active_tracks = tracker.update(_detections_to_tracker_input(detections, w, h))
 
-    # Format output detections
+    # Format output detections (associating active track IDs by IoU where matched)
+    from .tracker import compute_iou
+    tracker_inputs = _detections_to_tracker_input(detections, w, h)
     formatted_detections: List[Dict[str, Any]] = []
-    for d in detections:
+    for d, td in zip(detections, tracker_inputs):
         box = d.get("box", [0, 0, 0, 0])
         x1, y1, x2, y2 = box
         norm_box = [
@@ -817,11 +891,22 @@ def process_single_frame(
             round(max(0.0, min(1.0, x2 / w)), 4),
             round(max(0.0, min(1.0, y2 / h)), 4)
         ]
+        matched_track_id = None
+        td_box = td.get("box_xywh")
+        if td_box and active_tracks:
+            best_iou = 0.0
+            for trk in active_tracks:
+                if trk.class_name == d.get("class_name"):
+                    iou = compute_iou(trk.box, td_box)
+                    if iou > best_iou:
+                        best_iou = iou
+                        matched_track_id = trk.track_id
         formatted_detections.append({
             "class_name": d.get("class_name", "unknown"),
             "confidence": round(float(d.get("confidence", 0.0)), 3),
             "box": box,
             "normalized_box": norm_box,
+            "track_id": matched_track_id,
             "provenance": d.get("provenance", "detector"),
         })
 
@@ -859,6 +944,34 @@ def process_single_frame(
         "detector_error": detector_error,
         "detector_model": "YOLOv8s-Security-v8.2.0" if detector_available else "unavailable",
         "tamper_status": tamper_info
+    }
+
+
+def get_camera_detections(cam_id: str) -> Dict[str, Any]:
+    """Return latest worker detections/tracks and detector status for a camera."""
+    cid_lower = cam_id.lower()
+    worker = workers.get(cam_id) or workers.get(cid_lower)
+    if worker:
+        return {
+            "camId": cam_id,
+            "detections": worker.get_serialized_detections(),
+            "fps": worker.fps,
+            "inferenceLatencyMs": worker.inference_latency_ms,
+            "detectorAvailable": bool(worker.detector and worker.detector.is_loaded),
+            "detectorError": worker.last_detector_error,
+            "lastError": worker.last_error,
+            "updatedAt": worker.last_updated_at,
+        }
+    detector = get_detector_instance()
+    return {
+        "camId": cam_id,
+        "detections": [],
+        "fps": 0.0,
+        "inferenceLatencyMs": 0.0,
+        "detectorAvailable": bool(detector and detector.is_loaded),
+        "detectorError": None if (detector and detector.is_loaded) else "Detector model not loaded",
+        "lastError": None,
+        "updatedAt": 0.0,
     }
 
 

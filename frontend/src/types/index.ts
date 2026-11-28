@@ -7,6 +7,7 @@ export type PageId = 'dashboard' | 'monitor' | 'camgrid' | 'alerts' | 'vault' | 
 
 export type CameraSourceType = 'rtsp' | 'webcam' | 'file' | 'simulation' | 'fixture';
 
+
 export interface Camera {
   id: string;
   name: string;
@@ -26,6 +27,7 @@ export interface Camera {
   rtspUrl?: string;
   sourceType?: CameraSourceType;
   supportsWebcam?: boolean;
+  isLocal?: boolean;
   activeModelVersion?: string;
   activeRuleVersion?: string;
   siteId?: string;
@@ -129,6 +131,8 @@ export interface DetectionBox {
   watch?: boolean;
   score?: number;
   class?: string;
+  trackId?: string;
+  provenance?: string;
   friendly?: boolean;
 }
 

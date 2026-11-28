@@ -1322,33 +1322,38 @@ h1, h2, h3, h4, .font-display {
 
 .dbox {
   position: absolute;
-  border: 1.5px solid var(--box-tracked);
+  border: 1px solid var(--box-tracked);
+  border-radius: 3px;
   pointer-events: none;
   box-sizing: border-box;
 }
 
 .dbox.threat {
   border-color: var(--box-threat, #ef4444);
-  box-shadow: 0 0 12px rgba(239, 68, 68, 0.4);
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.35);
 }
 
 .dbox.watchlist {
-  border: 2px solid #06b6d4;
-  box-shadow: 0 0 16px rgba(6, 182, 212, 0.55);
+  border: 1.5px solid #06b6d4;
+  box-shadow: 0 0 10px rgba(6, 182, 212, 0.45);
 }
 
 .dbox-tag {
   position: absolute;
-  top: -20px;
-  left: -1.5px;
+  top: -15px;
+  left: -1px;
   background: var(--box-tracked);
   color: #ffffff;
-  font-size: 9px;
+  font-size: 8px;
+  line-height: 1.15;
   font-weight: 700;
-  padding: 1px 6px;
-  border-radius: 4px 4px 0 0;
+  padding: 1px 4px;
+  border-radius: 3px 3px 0 0;
   font-family: var(--font-mono);
   white-space: nowrap;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .dbox.threat .dbox-tag {

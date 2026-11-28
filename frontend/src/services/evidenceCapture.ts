@@ -74,21 +74,21 @@ export function captureFrameWithBoxes(
 
       const isThreat = b.watch;
       ctx.strokeStyle = isThreat ? '#ff4757' : '#00e5b8';
-      ctx.lineWidth = 3;
+      ctx.lineWidth = 1.5;
       ctx.strokeRect(bx, by, bw, bh);
 
       // Label Tag Chip
       const tagText = b.label.toUpperCase();
-      ctx.font = 'bold 16px "JetBrains Mono", monospace';
+      ctx.font = 'bold 11px "JetBrains Mono", monospace';
       const textWidth = ctx.measureText(tagText).width;
-      const chipHeight = 28;
-      const chipWidth = textWidth + 18;
+      const chipHeight = 18;
+      const chipWidth = textWidth + 10;
 
       ctx.fillStyle = isThreat ? '#ff4757' : '#00e5b8';
       ctx.fillRect(bx, Math.max(0, by - chipHeight), chipWidth, chipHeight);
 
       ctx.fillStyle = isThreat ? '#ffffff' : '#000000';
-      ctx.fillText(tagText, bx + 9, Math.max(19, by - 8));
+      ctx.fillText(tagText, bx + 5, Math.max(13, by - 5));
     });
 
     return canvas.toDataURL('image/jpeg', 0.85);
