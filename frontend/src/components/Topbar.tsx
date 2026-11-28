@@ -131,12 +131,20 @@ export const Topbar: React.FC = () => {
         >
           <i className="ti ti-menu-2 text-xl" />
         </button>
-        <div onClick={() => goToPage('dashboard')} className="flex items-center gap-1.5 cursor-pointer">
+        <a
+          href="/"
+          onClick={(e) => {
+            e.preventDefault();
+            window.location.href = '/';
+          }}
+          className="flex items-center gap-1.5 cursor-pointer text-inherit no-underline"
+          title="BorderGuard AI — Landing Page"
+        >
           <div className="w-7 h-7 rounded-[8px] flex items-center justify-center font-black text-xs text-primary-text bg-primary brand-mark font-display shrink-0 shadow-sm">
             <i className="ti ti-shield-check text-sm" />
           </div>
           <span className="font-extrabold text-sm text-txt-primary font-display">BorderGuard AI</span>
-        </div>
+        </a>
       </div>
 
       {/* Desktop Context Breadcrumbs */}

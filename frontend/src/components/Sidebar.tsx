@@ -180,10 +180,14 @@ export const Sidebar: React.FC = () => {
         }`}>
           {(!sidebarCollapsed || mobileMenuOpen) ? (
             <>
-              <div
-                onClick={() => goToPage('dashboard')}
-                className="flex items-center gap-2.5 min-w-0 cursor-pointer group flex-1 mr-2"
-                title="BorderGuard AI — Command Overview"
+              <a
+                href="/"
+                onClick={(e) => {
+                  e.preventDefault();
+                  window.location.href = '/';
+                }}
+                className="flex items-center gap-2.5 min-w-0 cursor-pointer group flex-1 mr-2 text-inherit no-underline"
+                title="BorderGuard AI — Landing Page"
               >
                 <div className="w-[36px] h-[36px] rounded-[10px] flex items-center justify-center font-black text-sm text-primary-text bg-primary brand-mark font-display shrink-0 shadow-sm transition-transform group-hover:scale-105">
                   <i className="ti ti-shield-check text-lg" />
@@ -197,7 +201,7 @@ export const Sidebar: React.FC = () => {
                     Autonomous Defense
                   </div>
                 </div>
-              </div>
+              </a>
               <button
                 onClick={toggleSidebar}
                 aria-label="Collapse navigation sidebar"
