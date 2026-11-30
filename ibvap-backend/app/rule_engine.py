@@ -84,7 +84,8 @@ def _env_int(name: str, default: int, minimum: int, maximum: int) -> int:
 
 # C2 Secret Key for HMAC-SHA256 signature signing (FR-5.2)
 C2_SECRET_KEY = os.getenv("IBVAP_C2_SECRET", "ibvap-tactical-c2-shared-key")
-C2_WEBHOOK_URL = os.getenv("IBVAP_C2_URL", "http://localhost:8000/api/c2/mock-webhook")
+_DEFAULT_PORT = os.getenv("PORT", "8000")
+C2_WEBHOOK_URL = os.getenv("IBVAP_C2_URL", f"http://127.0.0.1:{_DEFAULT_PORT}/api/c2/mock-webhook")
 
 # Cooldown tracking: (camera_id, rule_id, track_id) -> timestamp
 _cooldown_tracker: Dict[Tuple[str, str, str], float] = {}

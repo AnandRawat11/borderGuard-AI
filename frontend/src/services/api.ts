@@ -7,7 +7,18 @@ const getHost = (): string => {
   return '127.0.0.1';
 };
 
-const API_BASE = (import.meta as any).env?.VITE_API_BASE || `http://${getHost()}:8000`;
+const resolveApiBase = (): string => {
+  const configured = ((import.meta as any).env?.VITE_API_BASE as string | undefined)?.trim();
+  if (configured !== undefined && configured !== '') {
+    if (configured === '/' || configured.toLowerCase() === 'same-origin') {
+      return '';
+    }
+    return configured.replace(/\/+$/, '');
+  }
+  return `http://${getHost()}:8000`;
+};
+
+const API_BASE = resolveApiBase();
 // Watchlist support is deployed independently of the core alert routes in some
 // installations. Keep the path configurable while using the documented API
 // namespace by default.
@@ -313,8 +324,27 @@ export const api = {
   // use the same short-lived grant pattern as camera media.
   getWsUrl(grant?: string): string {
     const wsProto = (typeof window !== 'undefined' && window.location?.protocol === 'https:') ? 'wss:' : 'ws:';
-    const host = getHost();
-    const base = `${wsProto}//${host}:8000/ws/alerts`;
+    let base: string;
+    if (!API_BASE) {
+      const originHost = (typeof window !== 'undefined' && window.location?.host)
+        ? window.location.host
+        : `${getHost()}:8000`;
+      base = `${wsProto}//${originHost}/ws/alerts`;
+    } else if (API_BASE.startsWith('/')) {
+      const originHost = (typeof window !== 'undefined' && window.location?.host)
+        ? window.location.host
+        : `${getHost()}:8000`;
+      base = `${wsProto}//${originHost}${API_BASE}/ws/alerts`;
+    } else {
+      try {
+        const parsed = new URL(API_BASE);
+        const targetProto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+        const basePath = parsed.pathname.replace(/\/+$/, '');
+        base = `${targetProto}//${parsed.host}${basePath}/ws/alerts`;
+      } catch {
+        base = `${wsProto}//${getHost()}:8000/ws/alerts`;
+      }
+    }
     return grant ? `${base}?grant=${encodeURIComponent(grant)}` : base;
   },
 

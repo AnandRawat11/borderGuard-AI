@@ -8,11 +8,13 @@ import asyncio
 import os
 import hashlib
 import base64
+import logging
 import secrets
 import threading
 import urllib.request
 import urllib.error
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple
 
 import cv2
@@ -23,13 +25,16 @@ except Exception:
 import numpy as np
 from fastapi import FastAPI, Depends, HTTPException, WebSocket, WebSocketDisconnect, Query, Response, status, UploadFile, File, Form, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse, HTMLResponse
+from fastapi.responses import StreamingResponse, HTMLResponse, FileResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from .database import Base, engine, get_db, ensure_schema_compatibility
 from . import models, schemas, security, ledger, seed, video_stream, rule_engine, model_registry, backup_service, terrain_service, recommendation_service, feature_flags
 from .ws_manager import manager
+
+logger = logging.getLogger("ibvap.main")
 
 # Security assertion for production deployments (FR-6.1)
 security.validate_production_config()
@@ -54,7 +59,7 @@ if security.ENV == "production" and (
         "CRITICAL SECURITY ERROR: IBVAP_CORS_ORIGINS must contain explicit origins in production."
     )
 ALLOWED_ORIGINS = [
-    origin.strip()
+    "*" if origin.strip() == "*" else origin.strip().rstrip("/")
     for origin in (_configured_origins or "*").split(",")
     if origin.strip()
 ]
@@ -280,6 +285,12 @@ def watchlist_entry_to_out(entry: models.WatchlistEntry) -> schemas.WatchlistEnt
     )
 
 
+_SERVE_FRONTEND = os.getenv("IBVAP_SERVE_FRONTEND", "false").strip().lower() == "true"
+_FRONTEND_DIST_DIR = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
+_FRONTEND_INDEX_HTML = _FRONTEND_DIST_DIR / "index.html"
+_HAS_SERVABLE_FRONTEND = _SERVE_FRONTEND and _FRONTEND_INDEX_HTML.is_file()
+
+
 @app.get("/favicon.ico", include_in_schema=False)
 def favicon():
     """Serve lightweight SVG favicon to eliminate 404 in browser console."""
@@ -287,14 +298,26 @@ def favicon():
     return Response(content=svg_data, media_type="image/svg+xml")
 
 
+@app.get("/favicon.svg", include_in_schema=False)
+def favicon_svg():
+    """Serve the built frontend favicon when single-container UI serving is enabled."""
+    dist_favicon = _FRONTEND_DIST_DIR / "favicon.svg"
+    if _HAS_SERVABLE_FRONTEND and dist_favicon.is_file():
+        return FileResponse(dist_favicon, media_type="image/svg+xml")
+    return favicon()
+
+
 @app.get("/")
 def root(request: Request):
     """
-    Root Gateway endpoint. Serves a rich, modern status dashboard when opened
-    in a web browser, and clean JSON metadata when called by API clients.
+    Root Gateway endpoint. When ``IBVAP_SERVE_FRONTEND=true`` and a built UI exists,
+    browser requests receive the BorderGuard AI web app; otherwise serves the API
+    gateway page or JSON metadata for API clients.
     """
     accept = request.headers.get("accept", "")
     if "text/html" in accept:
+        if _HAS_SERVABLE_FRONTEND:
+            return FileResponse(_FRONTEND_INDEX_HTML)
         html_content = """<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -3390,3 +3413,37 @@ async def ws_alerts(
             await websocket.receive_text()
     except WebSocketDisconnect:
         manager.disconnect(websocket)
+
+
+if _HAS_SERVABLE_FRONTEND:
+    for _static_subdir in ("assets", "landing", "fonts"):
+        _static_dir = _FRONTEND_DIST_DIR / _static_subdir
+        if _static_dir.is_dir():
+            app.mount(
+                f"/{_static_subdir}",
+                StaticFiles(directory=str(_static_dir)),
+                name=f"frontend-{_static_subdir}",
+            )
+
+    def _serve_frontend_spa():
+        return FileResponse(_FRONTEND_INDEX_HTML)
+
+    for _spa_path in (
+        "/dashboard",
+        "/monitor",
+        "/camgrid",
+        "/vault",
+        "/analytics",
+        "/models",
+        "/cam-config",
+        "/fence-config",
+        "/watchlist",
+        "/features",
+        "/ai-investigation",
+        "/ai-briefing",
+        "/dashboard-settings",
+        "/privacy",
+        "/terms",
+        "/contact",
+    ):
+        app.add_api_route(_spa_path, _serve_frontend_spa, methods=["GET"], include_in_schema=False)

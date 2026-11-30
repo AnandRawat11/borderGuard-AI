@@ -1,0 +1,40 @@
+services:
+  - type: web
+    name: borderguard-ai
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: standard
+    healthCheckPath: /health
+    envVars:
+      - key: IBVAP_ENV
+        value: production
+      - key: IBVAP_SERVE_FRONTEND
+        value: "true"
+      - key: PORT
+        value: "8000"
+      - key: DATABASE_URL
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_PUBLISHABLE_KEY
+        sync: false
+      - key: IBVAP_AES_KEY_B64
+        sync: false
+      - key: IBVAP_CORS_ORIGINS
+        sync: false
+      - key: IBVAP_JWT_SECRET
+        generateValue: true
+      - key: IBVAP_C2_SECRET
+        generateValue: true
+      - key: IBVAP_BACKUP_SECRET
+        generateValue: true
+      - key: IBVAP_ALLOW_GUEST_OPERATOR
+        value: "false"
+      - key: IBVAP_STRICT_WS_AUTH
+        value: "true"
+      - key: IBVAP_SEED_DEMO_USERS
+        value: "false"
+      - key: IBVAP_SEED_DEMO_ALERTS
+        value: "false"
+      - key: IBVAP_ENABLE_SIMULATION
+        value: "false"

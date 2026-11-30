@@ -121,10 +121,6 @@ def run_seed(db: Session):
         os.getenv("IBVAP_SEED_DEMO_USERS", "true").lower() == "true"
         and os.getenv("IBVAP_ENV", "development").lower() != "production"
     )
-    seed_demo_users = (
-        os.getenv("IBVAP_SEED_DEMO_USERS", "true").lower() == "true"
-        and os.getenv("IBVAP_ENV", "development").lower() != "production"
-    )
     if seed_demo_users:
         existing_users = {u.username.lower(): u for u in db.query(models.User).all()}
         changed = False

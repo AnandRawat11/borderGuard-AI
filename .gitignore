@@ -39,7 +39,11 @@ scratch/
 *.backup
 .aes_key
 .env
+.env.*
 !.env.example
+!ibvap-backend/.env.example
+backups/
+*.ibvap.json
 
 # Local build/runtime output
 .venv/

@@ -1,0 +1,41 @@
+# Version control and workspace metadata
+.git
+.github
+.vscode
+.idea
+*.swp
+*.swo
+.DS_Store
+
+# Frontend dependencies & build artifacts
+frontend/node_modules
+frontend/dist
+frontend/dist-ssr
+frontend/.vite
+
+# Python virtual environments & caches
+.venv
+ibvap-backend/.venv
+ibvap-backend/venv
+**/__pycache__
+*.py[cod]
+*$py.class
+.pytest_cache
+htmlcov
+.coverage
+coverage.xml
+
+# Local databases, keys, secrets & scratch output
+*.db
+*.db*
+*.sqlite
+*.sqlite3
+.env
+**/.env
+**/.env.*
+!*.env.example
+!ibvap-backend/.env.example
+.aes_key
+**/.aes_key
+ibvap-backend/scratch
+*.log

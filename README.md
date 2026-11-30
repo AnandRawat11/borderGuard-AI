@@ -194,10 +194,12 @@ All versions listed below match `frontend/package.json`, `ibvap-backend/requirem
 
 ```text
 borderGuard-AI/
+├── .dockerignore                      # Excludes local DBs, secrets, .venv & node_modules from builds
 ├── .env.example                       # Reference environment configuration
 ├── .github/workflows/ci.yml           # CI pipeline: compileall, backend & frontend tests, build
 ├── .nvmrc / .python-version           # Pinned toolchains (Node 22.20.0 / Python 3.12.8)
 ├── Dockerfile                         # Multi-stage Node 22 build + Python 3.12 runtime image
+├── render.yaml                        # Render Docker deployment blueprint
 ├── Makefile                           # Unified install, test, typecheck, build, docker-build, run
 ├── run.sh                             # Unified local runner (ports 8000 & 3000 + health checks)
 ├── README.md                          # Master documentation (this file)
@@ -206,6 +208,8 @@ borderGuard-AI/
 ├── frontend/                          # BorderGuard AI Landing Page & Command Console
 │   ├── index.html                     # Entry HTML with pre-paint light/dark theme script
 │   ├── package.json
+│   ├── vercel.json                    # Vercel SPA routing rewrites
+│   ├── public/_redirects              # Netlify / Cloudflare Pages SPA routing fallback
 │   ├── public/landing/                # Brandmark, frontier WebPs, workspace previews, 180/90 optical frames
 │   └── src/
 │       ├── main.tsx                   # Entry router: `/` -> LandingPage, `/dashboard` etc. -> ConsoleEntry
@@ -239,7 +243,7 @@ borderGuard-AI/
 │       │   ├── DashboardSettings/     # Admin Agent37 / Gemini / OpenAI API key configuration
 │       │   ├── Modals/                # EvidenceModal, FullscreenModal, PatrolModal, Confirm/Reason modals
 │       │   └── Spatial/               # SpatialBackground & MotionPrimitives
-│       └── __tests__/                 # 5 Node test suites (21 tests total)
+│       └── __tests__/                 # 6 Node test suites (24 tests total)
 │
 └── ibvap-backend/                     # FastAPI Core Video Analytics & Security Microservice
     ├── .env.example
@@ -441,7 +445,8 @@ Copy `.env.example` to `.env` (at project root and/or `ibvap-backend/.env`). Nev
 | Variable | Default | Description |
 |---|---|---|
 | `IBVAP_ENV` | `development` | Set to `production` to enforce strict secret/CORS startup validation |
-| `HOST` / `PORT` | `127.0.0.1` / `8000` | Backend bind address and port |
+| `IBVAP_SERVE_FRONTEND` | `false` (`true` in Docker) | Serve built `frontend/dist` assets and SPA routes directly from FastAPI |
+| `HOST` / `PORT` | `127.0.0.1` / `8000` | Backend bind address and port (respects platform `$PORT` in Docker) |
 | `DATABASE_URL` | `sqlite:///./ibvap.db` | SQLite path or `postgresql://...` (supports Supabase pooler `:6543`) |
 | `IBVAP_JWT_SECRET` | *(dev fallback)* | HS256 JWT signing secret (`>= 32` chars required in production) |
 | `IBVAP_AES_KEY_B64` | *(auto `.aes_key` in dev)* | Base64-encoded 256-bit AES key (required in production) |
@@ -464,8 +469,9 @@ Copy `.env.example` to `.env` (at project root and/or `ibvap-backend/.env`). Nev
 | `IBVAP_WATCHLIST_MAX_REFERENCE_BYTES` | `5242880` | Max watchlist photo upload size (`5 MB`) |
 | `IBVAP_WATCHLIST_MAX_IMAGE_DIMENSION` | `4096` | Max width/height (`px`) for watchlist images |
 | `IBVAP_C2_SECRET` / `IBVAP_C2_URL` | local webhook | HMAC-SHA256 signing key and target URL for C2 dispatch |
+| `IBVAP_BACKUP_SECRET` | *(dev fallback)* | HMAC-SHA256 manifest signing key for site backup exports |
 | `AGENT37_API_KEY` / `AGENT37_BASE_URL` / `AGENT37_MODEL` | *(optional)* | Environment fallback if not configured via Admin Settings UI |
-| `VITE_API_BASE` | `http://<hostname>:8000` | Optional frontend override for backend API origin |
+| `VITE_API_BASE` | `http://<hostname>:8000` | Backend origin (or `/` for same-origin Docker/proxy; WebSockets derive `ws:`/`wss:` automatically) |
 
 ---
 
@@ -547,16 +553,20 @@ DATABASE_URL=postgresql://postgres.<project-ref>:<password>@aws-1-ap-northeast-1
 
 - `ibvap-backend/app/database.py` automatically handles URL-encoding `@` characters inside passwords, upgrading `.pooler.supabase.com:5432` URLs to Transaction Pooler port `:6543`, enforcing `sslmode=require`, and enabling `NullPool` so persistent backend workers do not exhaust Supabase's session connection pool.
 
-### 11.4 Docker Deployment
+### 11.4 Docker & Cloud Deployment
 
-The root `Dockerfile` performs a multi-stage build (compiling `frontend/dist` with Node `22.20.0` and packaging `ibvap-backend` with OpenCV system libraries on Python `3.12.8`):
+The root `Dockerfile` performs a multi-stage build (compiling `frontend/dist` with `VITE_API_BASE=/` and packaging `ibvap-backend` with `IBVAP_SERVE_FRONTEND=true`, OpenCV system libraries, and dynamic `$PORT` binding):
 
 ```bash
 docker build -t borderguard-ai:local .
 docker run --rm --env-file .env -p 8000:8000 borderguard-ai:local
 ```
 
-For production deployments, mount persistent volumes for the database (or connect managed PostgreSQL), evidence/backup artifacts, and `.aes_key` / KMS secrets behind a TLS reverse proxy.
+Supported cloud deployment layouts:
+- **Single-Container Docker (Render / Railway / VPS):** Use [render.yaml](render.yaml) or [Dockerfile](Dockerfile) — FastAPI serves both the API and built BorderGuard AI React SPA from one origin.
+- **Split Hosting (Vercel / Netlify + Render / Railway):** Deploy `frontend/` to Vercel ([vercel.json](frontend/vercel.json)) or Netlify ([_redirects](frontend/public/_redirects)) with `VITE_API_BASE=https://<your-backend-host>`, and set `IBVAP_CORS_ORIGINS=https://<your-frontend-host>` on the backend.
+
+For production deployments, mount persistent volumes for evidence/backups or connect managed PostgreSQL (Supabase), supply explicit `IBVAP_JWT_SECRET` / `IBVAP_AES_KEY_B64` / `IBVAP_C2_SECRET` / `IBVAP_BACKUP_SECRET`, and terminate TLS at a reverse proxy or platform edge.
 
 ---
 
@@ -564,7 +574,7 @@ For production deployments, mount persistent volumes for the database (or connec
 
 GitHub Actions CI (`.github/workflows/ci.yml`) enforces compilation, backend tests, frontend tests, and the production build on every push and PR to `main`.
 
-### Frontend Checks (`21/21` Node tests + TypeScript + Vite build)
+### Frontend Checks (`24/24` Node tests + TypeScript + Vite build)
 
 ```bash
 cd frontend

@@ -1,6 +1,10 @@
 # Reproducible production-oriented image for the FastAPI service and built UI.
 FROM node:22.20.0-bookworm-slim AS frontend-build
 WORKDIR /src/frontend
+ARG VITE_API_BASE=/
+ARG VITE_DEMO_MODE=false
+ENV VITE_API_BASE=${VITE_API_BASE} \
+    VITE_DEMO_MODE=${VITE_DEMO_MODE}
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --ignore-scripts
 COPY frontend/ ./
@@ -10,6 +14,7 @@ FROM python:3.12.8-slim-bookworm
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     IBVAP_ENV=production \
+    IBVAP_SERVE_FRONTEND=true \
     HOST=0.0.0.0 \
     PORT=8000
 WORKDIR /app
@@ -27,4 +32,4 @@ COPY --from=frontend-build /src/frontend/dist ./frontend/dist
 
 WORKDIR /app/ibvap-backend
 EXPOSE 8000
-CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["sh", "-c", "exec python -m uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]
