@@ -3,6 +3,7 @@ import { useApp } from '../../context/AppContext';
 import { getSceneSvg } from '../../services/mockScenes';
 import { api, SingleFrameAnalysis } from '../../services/api';
 import { isWebcamCapable } from '../../utils/camera';
+import { getPrimaryTripwireY } from '../../utils/fenceRules';
 
 export const CamViewport: React.FC = () => {
   const {
@@ -26,6 +27,7 @@ export const CamViewport: React.FC = () => {
     telemetryFreshness,
     isFenceBreached,
     fenceStatus,
+    fenceRules,
     openFullscreen,
     triggerWeaponDemo,
     toggleCamNight,
@@ -323,9 +325,9 @@ export const CamViewport: React.FC = () => {
   return (
     <div className="flex-1 flex flex-col overflow-hidden p-3 gap-2.5 min-w-0 bg-transparent text-txt-primary">
       {/* Unified Surveillance Feeds & Controls Header */}
-      <div className="spatial-glass flex items-center justify-between gap-3 shrink-0 px-3.5 py-2">
+      <div className="spatial-glass flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-3 shrink-0 px-3 sm:px-3.5 py-2">
         {/* Left: Camera Selector Tabs */}
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0 flex-1">
           {cams.map(c => {
             const isSelected = c.id === activeCamId;
             return (
@@ -576,7 +578,7 @@ export const CamViewport: React.FC = () => {
               </h3>
               <button
                 onClick={startWebcam}
-                className="px-5 py-2.5 rounded-xl brand-button text-slate-950 font-bold text-xs md:text-sm flex items-center gap-2 shadow-lg shadow-teal-500/30 transition-all transform hover:scale-[1.03] active:scale-95 cursor-pointer"
+                className="px-5 py-2.5 rounded-xl brand-button text-white font-bold text-xs md:text-sm flex items-center gap-2 shadow-lg shadow-teal-500/30 transition-all transform hover:scale-[1.03] active:scale-95 cursor-pointer"
               >
                 <i className="ti ti-camera text-base" />
                 <span>Start Laptop Camera</span>
@@ -632,9 +634,30 @@ export const CamViewport: React.FC = () => {
           <div className="cv-vignette absolute inset-0 z-[1] pointer-events-none" />
           <div className="scanlines absolute inset-0 z-[2] pointer-events-none opacity-40" />
 
+          {/* Configurable Polygon / Loiter Zone Overlay */}
+          {cam.online && fenceRules.some(r => r.cameraId === cam.id && r.enabled && (r.ruleType === 'polygon_zone' || r.ruleType === 'loiter_zone') && r.coordinates.length >= 3) && (
+            <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 w-full h-full pointer-events-none z-[1]">
+              {fenceRules
+                .filter(r => r.cameraId === cam.id && r.enabled && (r.ruleType === 'polygon_zone' || r.ruleType === 'loiter_zone') && r.coordinates.length >= 3)
+                .map(r => (
+                  <polygon
+                    key={r.id}
+                    points={r.coordinates.map(pt => `${pt[0]},${pt[1]}`).join(' ')}
+                    fill={fenceStatus === 'breach' ? 'rgba(244,63,94,0.14)' : 'rgba(245,158,11,0.12)'}
+                    stroke={r.severity === 'high' ? 'rgba(244,63,94,0.75)' : 'rgba(245,158,11,0.75)'}
+                    strokeWidth="0.6"
+                    strokeDasharray="2 1.5"
+                  />
+                ))}
+            </svg>
+          )}
+
           {/* Virtual Fence Line */}
           {cam.online && (
-            <div className={`fence-line ${fenceStatus === 'breach' ? 'breach' : (fenceStatus === 'near_warning' ? 'warning' : 'clear')}`}>
+            <div
+              className={`fence-line ${fenceStatus === 'breach' ? 'breach' : (fenceStatus === 'near_warning' ? 'warning' : 'clear')}`}
+              style={{ top: `${getPrimaryTripwireY(fenceRules, cam.id)}%` }}
+            >
               <span className={`absolute right-3 bottom-1.5 font-mono text-[9px] font-bold tracking-wider px-2 py-0.5 rounded ${
                 fenceStatus === 'breach'
                   ? 'bg-rose-950/90 text-rose-400 border border-rose-500/40 animate-pulse'
@@ -642,7 +665,11 @@ export const CamViewport: React.FC = () => {
                       ? 'bg-amber-950/80 text-amber-300 border border-amber-400/50'
                       : 'bg-emerald-950/80 text-emerald-400 border border-emerald-500/40')
               }`}>
-                {fenceStatus === 'breach' ? 'BREACH DETECTED' : (fenceStatus === 'near_warning' ? 'BUFFER ZONE' : 'PERIMETER SECURE')}
+                {fenceStatus === 'breach'
+                  ? 'BREACH DETECTED'
+                  : (fenceStatus === 'near_warning'
+                      ? 'BUFFER ZONE'
+                      : `PERIMETER SECURE${fenceRules.some(r => r.cameraId === cam.id && r.enabled) ? ` · ${fenceRules.filter(r => r.cameraId === cam.id && r.enabled).length} RULE(S)` : ''}`)}
               </span>
             </div>
           )}
@@ -695,8 +722,8 @@ export const CamViewport: React.FC = () => {
         </div>
 
         {/* Viewport Footer Telemetry */}
-        <div className="flex items-center justify-between px-4 py-2 shrink-0 bg-surface border-t border-border-default text-xs text-txt-muted">
-          <div className="flex items-center gap-5">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 sm:px-4 py-2 shrink-0 bg-surface border-t border-border-default text-xs text-txt-muted">
+          <div className="flex items-center gap-3 sm:gap-5 flex-wrap">
             <span className="flex items-center gap-1.5">
               <i className="ti ti-users text-sm text-primary" />
               <strong className="text-txt-primary font-mono">{personCount !== null ? personCount : '--'}</strong>

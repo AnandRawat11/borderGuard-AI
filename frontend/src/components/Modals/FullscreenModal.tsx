@@ -46,13 +46,13 @@ export const FullscreenModal: React.FC = () => {
           {cam.name} &mdash; {cam.location}
         </div>
         <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-instrument-d border border-instrument-400/30 text-instrument-400 text-[10px] font-bold">
-          <div className="w-1.5 h-1.5 rounded-full bg-instrument-400 animate-pulse-glow" />
+          <div className="w-1.5 h-1.5 rounded-full bg-instrument-400 animate-pulse" />
           FULL VIEW
         </div>
         <button
           onClick={closeFullscreen}
           aria-label="Exit fullscreen view"
-          className="w-8 h-8 rounded-rad3 border border-rind-500/20 bg-black/50 text-white hover:bg-melon-d hover:text-melon-500 flex items-center justify-center text-base transition-colors"
+          className="w-8 h-8 rounded-[10px] border border-rind-500/20 bg-black/50 text-white hover:bg-melon-d hover:text-melon-500 flex items-center justify-center text-base transition-colors cursor-pointer"
         >
           <i className="ti ti-x"></i>
         </button>

@@ -1179,46 +1179,6 @@ h1, h2, h3, h4, .font-display {
   background: currentColor;
 }
 
-.quicklookup {
-  display: flex;
-  gap: 8px;
-  margin-top: 4px;
-}
-
-.quicklookup input {
-  flex: 1;
-  height: 38px;
-  border: 1px solid var(--line);
-  background: var(--surface);
-  border-radius: 10px;
-  padding: 0 12px;
-  color: var(--ink);
-  font-size: 12.5px;
-}
-
-[data-theme="dark"] .quicklookup input,
-.dark .quicklookup input {
-  background: var(--surface);
-  color: var(--ink);
-}
-
-.btn-find {
-  height: 38px;
-  padding: 0 16px;
-  border-radius: 10px;
-  background: var(--teal);
-  color: #fff;
-  border: none;
-  font-weight: 700;
-  font-size: 12px;
-  cursor: pointer;
-  transition: opacity .15s;
-}
-
-.btn-find:hover {
-  opacity: .88;
-}
-
 /* Timeline */
 .timeline {
   position: relative;
@@ -1281,21 +1241,22 @@ h1, h2, h3, h4, .font-display {
   margin-top: 2px;
 }
 
-/* Quick lookup */
 .quicklookup {
   display: flex;
-  gap: 7px;
+  gap: 8px;
+  margin-top: 4px;
 }
 
 .quicklookup input {
   min-width: 0;
   flex: 1;
+  height: 38px;
   border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 8px 10px;
-  font-size: 11px;
   background: var(--surface);
+  border-radius: 10px;
+  padding: 0 12px;
   color: var(--ink);
+  font-size: 12.5px;
 }
 
 [data-theme="dark"] .quicklookup input,
@@ -1305,14 +1266,16 @@ h1, h2, h3, h4, .font-display {
 }
 
 .btn-find {
-  color: white;
-  border: 0;
-  border-radius: 8px;
-  padding: 8px 14px;
+  height: 38px;
+  padding: 0 16px;
+  border-radius: 10px;
   background: var(--primary);
-  font-size: 11px;
+  color: #fff;
+  border: none;
   font-weight: 700;
+  font-size: 12px;
   cursor: pointer;
+  flex-shrink: 0;
   transition: opacity .15s;
 }
 

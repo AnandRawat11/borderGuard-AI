@@ -18,11 +18,14 @@ export const EvidenceModal: React.FC = () => {
   }, [activeLightboxAlert, closeLightbox]);
 
   useEffect(() => {
+    setRecommendation(null);
     if (!activeLightboxAlert) return;
+    let active = true;
     api.getAlertRecommendation(activeLightboxAlert.id, currentUser?.accessToken)
-      .then(setRecommendation)
+      .then(res => { if (active) setRecommendation(res); })
       .catch(() => null);
-  }, [activeLightboxAlert, currentUser]);
+    return () => { active = false; };
+  }, [activeLightboxAlert?.id, currentUser?.accessToken]);
 
   if (!activeLightboxAlert) return null;
 
@@ -43,7 +46,7 @@ export const EvidenceModal: React.FC = () => {
       severity: a.sev,
       timestamp: a.ts.toISOString(),
       provenance: isDetector ? 'Live Detector AI' : 'Simulation',
-      evidenceHash: a.evidenceHash || 'SHA256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+      evidenceHash: a.evidenceHash || 'Not computed'
     };
     const blob = new Blob([JSON.stringify(record, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -218,9 +221,9 @@ export const EvidenceModal: React.FC = () => {
             </button>
           </div>
 
-          <div className="flex items-center gap-2 ml-auto">
+          <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
             {!a.reviewed && (
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <select
                   id="disposition-reason-select"
                   defaultValue="verified_threat"

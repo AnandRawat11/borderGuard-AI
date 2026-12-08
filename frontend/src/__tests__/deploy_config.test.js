@@ -89,3 +89,13 @@ test('deployment manifests and Docker configuration exist and are valid', () => 
   assert.match(dockerfile, /IBVAP_SERVE_FRONTEND=true/);
   assert.match(dockerfile, /\$\{PORT:-8000\}/);
 });
+
+test('production UI omits demo tamper endpoint and fake pipeline/telemetry placeholders', () => {
+  const apiSrc = fs.readFileSync(path.join(frontendRoot, 'src/services/api.ts'), 'utf8');
+  const pipelineSrc = fs.readFileSync(path.join(frontendRoot, 'src/components/AiPipeline/AiPipeline.tsx'), 'utf8');
+  const analyticsSrc = fs.readFileSync(path.join(frontendRoot, 'src/components/Analytics/Analytics.tsx'), 'utf8');
+
+  assert.doesNotMatch(apiSrc, /tamperDemo|tamper-demo/);
+  assert.doesNotMatch(pipelineSrc, /MobileFaceNet|PaddleOCR|Zero-DCE/);
+  assert.doesNotMatch(analyticsSrc, /Edge TensorRT nominal/);
+});

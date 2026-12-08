@@ -417,8 +417,8 @@ export const api = {
       activeStreams: Array.isArray(data?.activeStreams)
         ? data.activeStreams
         : Array.isArray(data?.active_streams)
-        ? data.active_streams
-        : [],
+          ? data.active_streams
+          : [],
       timestamp: data?.timestamp || new Date().toISOString(),
       statusCode
     };
@@ -518,7 +518,13 @@ export const api = {
       headers,
       body: JSON.stringify(payload)
     });
-    if (!res.ok) throw new Error('Failed to register RTSP camera');
+    if (!res.ok) {
+      const errData = await res.json().catch(() => null);
+      const detail = typeof errData?.detail === 'string'
+        ? errData.detail
+        : errData?.detail?.error || errData?.message || 'Failed to register RTSP camera';
+      throw new Error(detail);
+    }
     const c = await res.json();
     return {
       ...c,
@@ -528,6 +534,49 @@ export const api = {
       activeModelVersion: c.activeModelVersion || c.active_model_version || undefined,
       activeRuleVersion: c.activeRuleVersion || c.active_rule_version || undefined,
       siteId: c.siteId || c.site_id
+    };
+  },
+
+  async testCameraOnboarding(
+    siteId: string,
+    cameraData: { id?: string; name: string; rtspUrl: string; location?: string; priority?: string },
+    token?: string
+  ): Promise<{
+    status: string;
+    reachability: boolean;
+    detectedResolution: string;
+    measuredFps: number;
+    codec: string;
+    readyForActivation: boolean;
+  }> {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    const res = await fetch(`${API_BASE}/api/sites/${encodeURIComponent(siteId)}/cameras/onboard-test`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        id: cameraData.id || `probe-${Date.now()}`,
+        site_id: siteId,
+        name: cameraData.name || 'RTSP Probe',
+        location: cameraData.location || 'Sector Probe',
+        priority: cameraData.priority || 'High',
+        rtsp_url: cameraData.rtspUrl,
+      }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      const detail = typeof data?.detail === 'string'
+        ? data.detail
+        : data?.detail?.error || data?.detail?.message || data?.message || `Probe failed (HTTP ${res.status})`;
+      throw new Error(detail);
+    }
+    return {
+      status: String(data?.status || 'passed'),
+      reachability: Boolean(data?.reachability),
+      detectedResolution: String(data?.detected_resolution || data?.detectedResolution || 'Unknown'),
+      measuredFps: Number(data?.measured_fps ?? data?.measuredFps ?? 0),
+      codec: String(data?.codec || 'Unknown'),
+      readyForActivation: Boolean(data?.ready_for_activation ?? data?.readyForActivation),
     };
   },
 
@@ -795,13 +844,33 @@ export const api = {
     a.remove();
   },
 
+  normalizeFenceRule(data: any): FenceRule {
+    return {
+      id: String(data?.id ?? ''),
+      cameraId: String(data?.cameraId ?? data?.camera_id ?? ''),
+      name: String(data?.name ?? 'Perimeter Rule'),
+      ruleType: (data?.ruleType ?? data?.rule_type ?? 'tripwire') as FenceRule['ruleType'],
+      direction: (data?.direction ?? 'bidirectional') as FenceRule['direction'],
+      coordinates: Array.isArray(data?.coordinates) ? data.coordinates : [],
+      targetClasses: Array.isArray(data?.targetClasses ?? data?.target_classes)
+        ? (data?.targetClasses ?? data?.target_classes)
+        : ['person'],
+      severity: (data?.severity ?? 'high') as FenceRule['severity'],
+      enabled: Boolean(data?.enabled ?? true),
+      cooldownSeconds: Number(data?.cooldownSeconds ?? data?.cooldown_seconds ?? 30),
+      createdAt: data?.createdAt ?? data?.created_at,
+      updatedAt: data?.updatedAt ?? data?.updated_at,
+    };
+  },
+
   async getFenceRules(camId?: string, token?: string): Promise<FenceRule[]> {
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
-    const url = camId ? `${API_BASE}/fence-rules?camId=${camId}` : `${API_BASE}/fence-rules`;
+    const url = camId ? `${API_BASE}/fence-rules?camId=${encodeURIComponent(camId)}` : `${API_BASE}/fence-rules`;
     const res = await fetch(url, { headers });
     if (!res.ok) throw new Error('Failed to fetch virtual fence rules');
-    return res.json();
+    const data = await res.json();
+    return Array.isArray(data) ? data.map((item: any) => this.normalizeFenceRule(item)) : [];
   },
 
   async createFenceRule(rule: Partial<FenceRule>, token?: string): Promise<FenceRule> {
@@ -812,8 +881,25 @@ export const api = {
       headers,
       body: JSON.stringify(rule)
     });
-    if (!res.ok) throw new Error('Failed to create fence rule (requires Supervisor)');
-    return res.json();
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: 'Failed to create fence rule (requires Supervisor)' }));
+      throw new Error(err.detail || err.message || 'Failed to create fence rule (requires Supervisor)');
+    }
+    return this.normalizeFenceRule(await res.json());
+  },
+
+  async toggleFenceRule(ruleId: string, token?: string): Promise<FenceRule> {
+    const headers: Record<string, string> = {};
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    const res = await fetch(`${API_BASE}/fence-rules/${encodeURIComponent(ruleId)}/toggle`, {
+      method: 'PATCH',
+      headers
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: 'Failed to update fence rule (requires Supervisor)' }));
+      throw new Error(err.detail || err.message || 'Failed to update fence rule (requires Supervisor)');
+    }
+    return this.normalizeFenceRule(await res.json());
   },
 
   normalizeWatchlistEntry(data: any): WatchlistEntry {
@@ -979,17 +1065,6 @@ export const api = {
     if (token) headers['Authorization'] = `Bearer ${token}`;
     const res = await fetch(`${API_BASE}/ledger/verify`, { headers });
     if (!res.ok) throw new Error('Failed to verify ledger integrity');
-    return res.json();
-  },
-
-  async tamperDemo(alertId: string, token?: string): Promise<{ status: string; alertId: string }> {
-    const headers: Record<string, string> = {};
-    if (token) headers['Authorization'] = `Bearer ${token}`;
-    const res = await fetch(`${API_BASE}/ledger/tamper-demo/${alertId}`, {
-      method: 'POST',
-      headers
-    });
-    if (!res.ok) throw new Error('Tamper demo failed (requires Admin)');
     return res.json();
   },
 

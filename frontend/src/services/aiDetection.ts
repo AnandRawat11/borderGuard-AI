@@ -21,8 +21,12 @@ export async function loadCocoSsdModel(timeoutMs = 12000): Promise<cocoSsd.Objec
           console.warn('[AI] WebGL backend initialization fallback:', e);
         }
         await tf.ready();
+        const customModelUrl = ((import.meta as any).env?.VITE_TFJS_MODEL_URL as string | undefined)?.trim();
+        const loadConfig: cocoSsd.ModelConfig = customModelUrl
+          ? { base: 'mobilenet_v2', modelUrl: customModelUrl }
+          : { base: 'mobilenet_v2' };
         const model = await Promise.race([
-          cocoSsd.load({ base: 'mobilenet_v2' }),
+          cocoSsd.load(loadConfig),
           new Promise<never>((_, reject) =>
             setTimeout(() => reject(new Error('COCO-SSD model load timed out')), timeoutMs)
           ),

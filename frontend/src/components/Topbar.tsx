@@ -12,7 +12,7 @@ const PAGE_META: Record<string, { section: string; label: string; icon: string }
   models: { section: 'System', label: 'Audit & Access', icon: 'ti-shield-lock' },
   watchlist: { section: 'System', label: 'Watchlist References', icon: 'ti-fingerprint' },
   features: { section: 'System', label: 'Feature Controls', icon: 'ti-adjustments-horizontal' },
-  'cam-config': { section: 'System', label: 'Settings', icon: 'ti-settings' },
+  'cam-config': { section: 'Configuration', label: 'Cameras & Rules', icon: 'ti-settings' },
   'dashboard-settings': { section: 'System', label: 'Dashboard Config', icon: 'ti-adjustments' },
   'ai-investigation': { section: 'Intelligence', label: 'Incident Investigation', icon: 'ti-brain' },
   'ai-briefing': { section: 'Intelligence', label: 'Surveillance Briefing', icon: 'ti-file-report' },
@@ -75,8 +75,18 @@ export const Topbar: React.FC = () => {
         setProfileOpen(false);
       }
     };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setNotificationsOpen(false);
+        setProfileOpen(false);
+      }
+    };
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, []);
 
   const unreviewedAlerts = alerts.filter(a => !a.reviewed);
@@ -123,10 +133,10 @@ export const Topbar: React.FC = () => {
   return (
     <header className="h-[68px] shrink-0 topbar spatial-glass-nav text-txt-primary flex items-center px-2 sm:px-4 lg:px-7 gap-1 sm:gap-2 lg:gap-5 select-none z-30 relative border-b border-border-default">
       {/* Mobile Drawer Button & Brand */}
-      <div className="flex md:hidden items-center gap-2">
+      <div className="flex md:hidden items-center gap-1.5 min-w-0">
         <button
           onClick={toggleMobileMenu}
-          className="p-1.5 rounded-[10px] text-txt-secondary hover:text-primary hover:bg-primary-surface/70 transition-colors cursor-pointer"
+          className="p-1.5 rounded-[10px] text-txt-secondary hover:text-primary hover:bg-primary-surface/70 transition-colors cursor-pointer shrink-0"
           aria-label="Open mobile navigation"
         >
           <i className="ti ti-menu-2 text-xl" />
@@ -137,13 +147,13 @@ export const Topbar: React.FC = () => {
             e.preventDefault();
             window.location.href = '/';
           }}
-          className="flex items-center gap-1.5 cursor-pointer text-inherit no-underline"
+          className="flex items-center gap-1.5 cursor-pointer text-inherit no-underline min-w-0"
           title="BorderGuard AI — Landing Page"
         >
           <div className="w-7 h-7 rounded-[8px] flex items-center justify-center font-black text-xs text-primary-text bg-primary brand-mark font-display shrink-0 shadow-sm">
             <i className="ti ti-shield-check text-sm" />
           </div>
-          <span className="font-extrabold text-sm text-txt-primary font-display">BorderGuard AI</span>
+          <span className="hidden min-[380px]:inline font-extrabold text-xs sm:text-sm text-txt-primary font-display truncate">BorderGuard</span>
         </a>
       </div>
 
@@ -171,7 +181,7 @@ export const Topbar: React.FC = () => {
         <button
           onClick={toggleArmed}
           aria-label={armed ? "Disarm system" : "Arm system"}
-          className={`flex items-center gap-1.5 px-3 py-1 rounded-[10px] text-xs font-bold transition-all border ${armed
+          className={`flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1 rounded-[10px] text-[11px] sm:text-xs font-bold transition-all border shrink-0 ${armed
             ? 'bg-status-success-surface/90 text-status-success border-status-success-border'
             : 'bg-status-warning-surface/90 text-status-warning border-status-warning-border'
             }`}
@@ -291,7 +301,7 @@ export const Topbar: React.FC = () => {
           </button>
 
           {profileOpen && (
-            <SpatialOverlay className="ui-popover spatial-glass-overlay absolute right-0 top-full mt-2 w-64 py-1.5 z-50 text-xs text-txt-primary">
+            <SpatialOverlay className="ui-popover spatial-glass-overlay absolute right-0 top-full mt-2 w-64 max-w-[calc(100vw-2rem)] py-1.5 z-50 text-xs text-txt-primary">
               {currentUser ? (
                 <>
                   <div className="px-3 py-2 border-b border-border-subtle">

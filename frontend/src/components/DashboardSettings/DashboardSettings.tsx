@@ -5,7 +5,7 @@ import {
   deleteAgent37Key,
   Agent37KeyStatus,
 } from '../../services/agent37';
-import { useApp } from '../../context/AppContext';
+import { useApp, DEMO_MODE } from '../../context/AppContext';
 
 export const DashboardSettings: React.FC = () => {
   const { currentUser, showNotice } = useApp();
@@ -231,25 +231,27 @@ export const DashboardSettings: React.FC = () => {
                 </div>
               </a>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setApiKey('agent37-demo-key');
-                  setSaveError(null);
-                  setSaveSuccess(false);
-                }}
-                className="text-left group p-3 bg-surface/75 border border-border-default hover:border-primary-border rounded-[10px] transition-all"
-              >
-                <div className="flex items-center gap-2">
-                  <i className="ti ti-bolt text-sm text-primary" aria-hidden="true" />
-                  <span className="text-[12px] font-bold text-txt-primary group-hover:text-primary transition-colors">
-                    Offline Demo Key
-                  </span>
-                  <span className="ml-auto text-[9px] font-bold text-primary bg-primary-surface px-1.5 py-0.5 rounded">
-                    FILL
-                  </span>
-                </div>
-              </button>
+              {DEMO_MODE && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setApiKey('agent37-demo-key');
+                    setSaveError(null);
+                    setSaveSuccess(false);
+                  }}
+                  className="text-left group p-3 bg-surface/75 border border-border-default hover:border-primary-border rounded-[10px] transition-all"
+                >
+                  <div className="flex items-center gap-2">
+                    <i className="ti ti-bolt text-sm text-primary" aria-hidden="true" />
+                    <span className="text-[12px] font-bold text-txt-primary group-hover:text-primary transition-colors">
+                      Offline Demo Key
+                    </span>
+                    <span className="ml-auto text-[9px] font-bold text-primary bg-primary-surface px-1.5 py-0.5 rounded">
+                      FILL
+                    </span>
+                  </div>
+                </button>
+              )}
             </div>
 
             {/* Current key display */}

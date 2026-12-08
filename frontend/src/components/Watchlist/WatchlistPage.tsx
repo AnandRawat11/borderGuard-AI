@@ -147,7 +147,7 @@ export const WatchlistPage: React.FC = () => {
             <SpatialOverlay
               role="dialog"
               aria-label="Reference-only mode technical details"
-              className="ui-popover spatial-glass-overlay absolute right-0 top-full mt-2 w-80 max-w-[calc(100vw-2rem)] p-3.5 z-40 text-xs text-txt-secondary leading-relaxed"
+              className="ui-popover spatial-glass-overlay absolute left-0 sm:left-auto sm:right-0 top-full mt-2 w-80 max-w-[calc(100vw-2rem)] p-3.5 z-40 text-xs text-txt-secondary leading-relaxed"
             >
               <div className="font-bold text-txt-primary mb-1">
                 {referenceOnly ? 'Reference-only mode' : 'Managed matcher mode'}

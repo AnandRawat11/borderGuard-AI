@@ -100,7 +100,7 @@ export const EmergencyAlertBanner: React.FC = () => {
         </div>
 
         {/* Right: Tactical Action Command Buttons */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           {/* Acknowledge Button */}
           <button
             onClick={() => updateAlertState(activeCriticalAlert.id, 'acknowledged')}

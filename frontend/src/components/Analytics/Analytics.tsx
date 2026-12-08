@@ -4,7 +4,7 @@ import { useApp, TYPE_META } from '../../context/AppContext';
 import { SpatialOverlay, SPATIAL_SPRING } from '../Spatial/MotionPrimitives';
 
 export const Analytics: React.FC = () => {
-  const { alerts, cams, openLightbox, metrics, telemetryFreshness, goToPage, triggerWeaponDemo, updateAlertState, openPatrolModal } = useApp();
+  const { alerts, cams, openLightbox, metrics, telemetryFreshness, goToPage, triggerWeaponDemo, updateAlertState, openPatrolModal, demoMode } = useApp();
   const donutCanvasRef = useRef<HTMLCanvasElement>(null);
 
   const [timeRange, setTimeRange] = useState<'24h' | '7d' | 'all'>('24h');
@@ -60,12 +60,12 @@ export const Analytics: React.FC = () => {
 
   const avgLatencyVal = activeLatencies.length > 0
     ? `${Math.round(activeLatencies.reduce((a, b) => a + b, 0) / activeLatencies.length)}ms`
-    : '18ms';
+    : 'n/a';
   const avgLatencySub = telemetryFreshness === 'stale'
     ? `Telemetry stale (${activeLatencies.length} worker(s) cached)`
     : activeLatencies.length > 0
     ? `Measured across ${activeLatencies.length} active camera worker(s)`
-    : 'Edge TensorRT nominal';
+    : 'Worker telemetry idle';
 
   const types = Object.keys(TYPE_META);
   const typeColors: Record<string, string> = {
@@ -112,9 +112,18 @@ export const Analytics: React.FC = () => {
       };
     });
 
-    // Populate from real alert timestamps
+    const cutoffMs =
+      timeRange === '24h'
+        ? nowTick - 24 * 60 * 60 * 1000
+        : timeRange === '7d'
+        ? nowTick - 7 * 24 * 60 * 60 * 1000
+        : 0;
+
+    // Populate from real alert timestamps within selected window
     alerts.forEach(a => {
-      const h = a.ts.getHours();
+      const tsMs = a.ts instanceof Date ? a.ts.getTime() : new Date(a.ts).getTime();
+      if (cutoffMs > 0 && tsMs < cutoffMs) return;
+      const h = new Date(tsMs).getHours();
       if (hours[h]) {
         if (a.type === 'weapon') hours[h].weapons += 1;
         else if (a.type === 'intrusion') hours[h].intrusions += 1;
@@ -124,7 +133,7 @@ export const Analytics: React.FC = () => {
     });
 
     return hours;
-  }, [alerts]);
+  }, [alerts, timeRange, nowTick]);
 
   const maxHourlyCount = Math.max(...hourlyData.map(h => h.total), 1);
   const total24hIncidents = hourlyData.reduce((acc, h) => acc + h.total, 0);
@@ -137,22 +146,29 @@ export const Analytics: React.FC = () => {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const total = alerts.length || 1;
+    const total = alerts.length;
     ctx.clearRect(0, 0, 160, 160);
     const palette = getComputedStyle(document.documentElement);
-    let ang = -Math.PI / 2;
-
-    typeCounts.forEach(it => {
-      if (it.count === 0) return;
-      const slice = (it.count / total) * Math.PI * 2;
+    if (total === 0) {
       ctx.beginPath();
-      ctx.moveTo(80, 80);
-      ctx.arc(80, 80, 70, ang, ang + slice);
-      ctx.closePath();
-      ctx.fillStyle = palette.getPropertyValue(it.color).trim();
-      ctx.fill();
-      ang += slice;
-    });
+      ctx.arc(80, 80, 57, 0, Math.PI * 2);
+      ctx.lineWidth = 24;
+      ctx.strokeStyle = palette.getPropertyValue('--line').trim() || '#DAD5E7';
+      ctx.stroke();
+    } else {
+      let ang = -Math.PI / 2;
+      typeCounts.forEach(it => {
+        if (it.count === 0) return;
+        const slice = (it.count / total) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.moveTo(80, 80);
+        ctx.arc(80, 80, 70, ang, ang + slice);
+        ctx.closePath();
+        ctx.fillStyle = palette.getPropertyValue(it.color).trim();
+        ctx.fill();
+        ang += slice;
+      });
+    }
 
     // Inner cutout matching card surface
     const surfaceColor = palette.getPropertyValue('--surface').trim();
@@ -213,28 +229,30 @@ export const Analytics: React.FC = () => {
   }, [alerts, timelineFilter, searchQuery]);
 
   return (
-    <div className="flex-1 flex flex-col h-full overflow-y-auto min-h-0 p-4 md:p-7 lg:p-9 max-w-[1550px] w-full mx-auto space-y-6 bg-transparent text-txt-primary scroll-smooth">
+    <div className="flex-1 h-full overflow-y-auto min-h-0 p-4 md:p-7 lg:p-9 max-w-[1550px] w-full mx-auto space-y-6 bg-transparent text-txt-primary scroll-smooth">
       {/* Header */}
       <header className="shrink-0">
         <div className="text-[11px] text-txt-muted mb-1 flex items-center gap-1.5 font-medium">
-          <span>Operations</span>
+          <span>Workspace</span>
           <span>/</span>
-          <span className="text-info font-bold">Deep Video Analytics &amp; Forensic Timeline</span>
+          <span className="text-info font-bold">Activity &amp; Event Timeline</span>
         </div>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <h1 className="text-2xl md:text-[26px] font-extrabold tracking-tight text-txt-primary font-display m-0 leading-tight">
-            Tactical Analytics &amp; Event Timeline
+            Activity &amp; Event Timeline
           </h1>
 
           <div className="flex items-center gap-2 min-w-0 flex-wrap xl:shrink-0">
-            <button
-              onClick={triggerWeaponDemo}
-              title="Simulate firearm or combat blade detection"
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[10px] bg-status-danger-surface/85 border border-status-danger-border text-status-danger text-xs font-bold hover:bg-status-danger-surface transition-all cursor-pointer"
-            >
-              <i className="ti ti-flame text-sm" />
-              <span>Simulate Weapon (K)</span>
-            </button>
+            {demoMode && (
+              <button
+                onClick={triggerWeaponDemo}
+                title="Simulate firearm or combat blade detection"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[10px] bg-status-danger-surface/85 border border-status-danger-border text-status-danger text-xs font-bold hover:bg-status-danger-surface transition-all cursor-pointer"
+              >
+                <i className="ti ti-flame text-sm" />
+                <span>Simulate Weapon (K)</span>
+              </button>
+            )}
             <button
               onClick={() => goToPage('alerts')}
               className="inline-flex items-center gap-2 px-3.5 py-2 rounded-[10px] spatial-glass text-xs font-bold text-txt-primary hover:bg-surface/90 hover:-translate-y-0.5 transition-all cursor-pointer"
@@ -290,7 +308,7 @@ export const Analytics: React.FC = () => {
 
         <div className="spatial-stat-cell">
           <div className="flex items-center justify-between gap-2 text-xs font-semibold text-txt-muted">
-            <span>Edge AI Latency</span>
+            <span>AI Response Speed</span>
             <i className="ti ti-bolt text-base text-primary" aria-hidden="true" />
           </div>
           <b className="block text-2xl md:text-[28px] font-extrabold font-mono tracking-tight text-primary mt-1.5 tabular-nums">
@@ -303,7 +321,7 @@ export const Analytics: React.FC = () => {
       </section>
 
       {/* 24-Hour Incident Histogram */}
-      <section className="spatial-glass p-5 shrink-0 space-y-4 relative overflow-hidden">
+      <section className="spatial-glass p-4 sm:p-5 shrink-0 space-y-4 relative">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-border-subtle">
           <div className="flex items-center gap-2">
             <span className="relative flex h-2 w-2">
@@ -373,10 +391,18 @@ export const Analytics: React.FC = () => {
             <div className="border-b border-dashed border-border-default w-full" />
           </div>
 
+          {total24hIncidents === 0 && (
+            <div className="absolute inset-x-4 top-1/2 -translate-y-1/2 flex justify-center pointer-events-none z-[2]">
+              <div className="px-3.5 py-2 rounded-full bg-surface/90 border border-border-default shadow-sm text-[11px] font-medium text-txt-muted text-center">
+                No alerts recorded in this window yet — detections from Live Monitor populate these bars automatically.
+              </div>
+            </div>
+          )}
+
           {hourlyData.map((h, i) => {
             const isHovered = hoveredHour === h.hour;
             const isPeak = h.hour === peakHour.hour && peakHour.total > 0;
-            const heightPercent = Math.max(12, Math.round((h.total / maxHourlyCount) * 165));
+            const heightPercent = h.total > 0 ? Math.max(18, Math.round((h.total / maxHourlyCount) * 165)) : 4;
 
             const weaponPct = h.total > 0 ? (h.weapons / h.total) * 100 : 0;
             const intrusionPct = h.total > 0 ? (h.intrusions / h.total) * 100 : 0;
@@ -390,7 +416,11 @@ export const Analytics: React.FC = () => {
                 className="flex-1 flex flex-col items-center justify-end h-full group relative cursor-pointer z-1"
               >
                 {isHovered && (
-                  <SpatialOverlay className="spatial-glass-overlay absolute bottom-[calc(100%+10px)] z-30 text-txt-primary p-3 text-[11px] min-w-[165px] pointer-events-none -translate-x-1/2 left-1/2">
+                  <SpatialOverlay
+                    className={`spatial-glass-overlay absolute top-1 z-30 text-txt-primary p-3 text-[11px] min-w-[165px] pointer-events-none ${
+                      i <= 2 ? 'left-0' : i >= 21 ? 'right-0' : '-translate-x-1/2 left-1/2'
+                    }`}
+                  >
                     <div className="font-extrabold border-b border-border-subtle pb-1.5 mb-2 flex items-center justify-between">
                       <span className="flex items-center gap-1.5">
                         <i className="ti ti-clock text-primary" />
@@ -429,6 +459,8 @@ export const Analytics: React.FC = () => {
 
                 <div
                   className={`w-full rounded-t-md overflow-hidden flex flex-col justify-end transition-all duration-300 animate-bar-grow hover:brightness-110 ${
+                    h.total === 0 ? 'bg-border-default/65' : ''
+                  } ${
                     isPeak ? 'ring-2 ring-rose-500' : ''
                   } ${isHovered ? 'scale-105' : ''}`}
                   style={{
@@ -436,7 +468,7 @@ export const Analytics: React.FC = () => {
                     animationDelay: `${i * 18}ms`
                   }}
                 >
-                  <div className="w-full h-[2px] bg-white/40 shrink-0" />
+                  {h.total > 0 && <div className="w-full h-[2px] bg-white/40 shrink-0" />}
                   {otherPct > 0 && (
                     <div
                       style={{ height: `${otherPct}%` }}
@@ -470,7 +502,9 @@ export const Analytics: React.FC = () => {
         {/* Hairline-divided velocity highlights */}
         <div className="pt-3 border-t border-border-subtle grid grid-cols-2 md:grid-cols-4 divide-y md:divide-y-0 md:divide-x divide-border-subtle text-xs">
           <div className="py-2 md:px-4 first:pl-0">
-            <span className="text-[10px] text-txt-muted font-semibold block uppercase tracking-wider">Total 24h Velocity</span>
+            <span className="text-[10px] text-txt-muted font-semibold block uppercase tracking-wider">
+              {timeRange === '24h' ? 'Total 24h Events' : timeRange === '7d' ? 'Total 7d Events' : 'Total All-Time Events'}
+            </span>
             <b className="text-base font-mono font-extrabold text-txt-primary mt-0.5 block tabular-nums">{total24hIncidents} incidents</b>
           </div>
           <div className="py-2 md:px-4">

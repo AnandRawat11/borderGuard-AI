@@ -12,20 +12,20 @@ export const AiPipeline: React.FC = () => {
 
   const averageLatency = positiveLatencies.length > 0
     ? Math.round(positiveLatencies.reduce((a, b) => a + b, 0) / positiveLatencies.length)
-    : 18;
+    : null;
 
   const totalWorkerFps = metrics
     ? Object.values(metrics.cameraTelemetry).reduce((sum, item) => sum + (item.fps || 0), 0)
     : 0;
   const metadataFps = cams.reduce((sum, cam) => sum + (cam.online ? cam.fps : 0), 0);
-  const activeFps = metrics ? totalWorkerFps : metadataFps;
+  const activeFps = metrics ? Math.round(totalWorkerFps) : metadataFps;
 
   const stage1Prov = telemetryFreshness === 'stale'
     ? 'Telemetry Stale'
     : telemetryFreshness === 'unavailable'
     ? 'Telemetry Unavailable'
     : (averageLatency !== null && averageLatency > 0)
-    ? 'Live Telemetry'
+    ? 'Measured Live'
     : metrics
     ? 'Telemetry Idle'
     : webcamActive
@@ -40,69 +40,61 @@ export const AiPipeline: React.FC = () => {
 
   const models = [
     {
-      stage: 'Stage 1 · Edge Core',
-      name: 'YOLOv8n / TensorFlow.js COCO-SSD',
+      stage: 'Stage 1 · Object Detection',
+      name: 'YOLOv8/v5 ONNX Runtime + TF.js COCO-SSD',
       icon: 'ti-scan',
       accent: 'var(--primary)',
-      lat: averageLatency === null ? '18ms' : `${averageLatency}ms`,
+      lat: averageLatency !== null ? `${averageLatency}ms` : 'n/a',
       fps: stage1Fps,
       active: true,
       prov: stage1Prov
     },
     {
       stage: 'Stage 2 · Kinematics',
-      name: 'ByteTrack Multi-Object Tracker',
+      name: 'ObjectTracker (IoU + Centroid Association)',
       icon: 'ti-route',
       accent: 'var(--blue)',
-      lat: '4ms',
-      fps: metrics ? `${metrics.cameraWorkers} active worker(s)` : 'Nominal worker pool',
+      lat: 'Tracked per frame',
+      fps: metrics ? `${metrics.cameraWorkers} active worker(s)` : 'Worker idle',
       active: true,
-      prov: metrics ? 'Active Tracking' : 'Multi-Object Association'
+      prov: metrics ? 'Active Tracking' : 'Standby'
     },
     {
-      stage: 'Stage 3a · Biometric Watchlist',
-      name: 'FaceBiometrics / MobileFaceNet',
-      icon: 'ti-fingerprint',
-      accent: 'var(--purple)',
-      lat: '12ms',
-      fps: 'Trigger-Gated Ingest',
-      active: true,
-      prov: 'On-Demand Verification'
-    },
-    {
-      stage: 'Stage 3b · Tactical Weapon Classifier',
-      name: 'Custom YOLO-Threat Forensic Model',
+      stage: 'Stage 3 · Rules & Verification',
+      name: 'RuleEngine + TemporalWeaponVerifier',
       icon: 'ti-alert-triangle',
       accent: 'var(--red)',
-      lat: '22ms',
-      fps: 'High Priority Stream',
+      lat: 'Rolling 2.0s window',
+      fps: 'Tripwire, Zone & Weapon',
       active: true,
-      prov: 'Cryptographically Signed'
+      prov: 'Deterministic Rule Engine'
     },
     {
-      stage: 'Stage 3c · Checkpoint ANPR Localizer',
-      name: 'PaddleOCR / License Plate Localizer',
-      icon: 'ti-license',
+      stage: 'Stage 4 · Sensor Integrity',
+      name: 'OpenCV Tamper & Health Screening',
+      icon: 'ti-camera-check',
       accent: 'var(--warning-ink)',
-      lat: '35ms',
-      fps: 'On-Demand Trigger',
-      active: false,
-      prov: 'Governance Gated'
+      lat: '< 1.5ms',
+      fps: 'Obstruction, Defocus, Freeze',
+      active: true,
+      prov: 'Active Per-Frame Check'
     },
     {
-      stage: 'Stage 3d · Low-Light Enhancement',
-      name: 'Zero-DCE Low-Light Enhancer',
-      icon: 'ti-moon',
+      stage: 'Stage 5 · Audit & Vault',
+      name: 'AES-256-GCM + SHA-256 Hash Ledger',
+      icon: 'ti-shield-lock',
       accent: 'var(--green)',
-      lat: '28ms',
-      fps: 'Night Sensor Active',
-      active: false,
-      prov: 'Hardware Mode'
+      lat: 'Inline persistence',
+      fps: 'Tamper-Evident Chain',
+      active: true,
+      prov: 'Cryptographically Linked'
     },
   ];
 
+  const activeStagesCount = models.filter(m => m.active).length;
+
   return (
-    <div className="flex-1 flex flex-col h-full overflow-y-auto p-4 md:p-7 lg:p-9 max-w-[1550px] w-full mx-auto space-y-5 bg-transparent text-txt-primary">
+    <div className="flex-1 h-full overflow-y-auto p-4 md:p-7 lg:p-9 max-w-[1550px] w-full mx-auto space-y-5 bg-transparent text-txt-primary">
       <div>
         <div className="text-[11px] text-txt-muted mb-1 flex items-center gap-1.5 font-medium">
           <span>Operations</span>
@@ -141,7 +133,7 @@ export const AiPipeline: React.FC = () => {
             <i className="ti ti-cpu text-base text-primary" aria-hidden="true" />
           </div>
           <b className="block text-2xl md:text-[28px] font-extrabold font-mono tracking-tight text-primary mt-1.5 tabular-nums">
-            04/06
+            {String(activeStagesCount).padStart(2, '0')}/{String(models.length).padStart(2, '0')}
           </b>
         </div>
 
@@ -151,7 +143,7 @@ export const AiPipeline: React.FC = () => {
             <i className="ti ti-clock text-base text-accent" aria-hidden="true" />
           </div>
           <b className="block text-2xl md:text-[28px] font-extrabold font-mono tracking-tight text-accent mt-1.5 tabular-nums">
-            {averageLatency}ms
+            {averageLatency !== null ? `${averageLatency}ms` : 'n/a'}
           </b>
         </div>
 
@@ -161,7 +153,7 @@ export const AiPipeline: React.FC = () => {
             <i className="ti ti-activity text-base text-info" aria-hidden="true" />
           </div>
           <b className="block text-2xl md:text-[28px] font-extrabold font-mono tracking-tight text-info mt-1.5 tabular-nums">
-            {activeFps || 30} FPS
+            {activeFps} FPS
           </b>
         </div>
 
@@ -183,7 +175,7 @@ export const AiPipeline: React.FC = () => {
             Model Pipeline Directory
           </h2>
           <span className="text-xs font-mono font-bold text-primary">
-            6 Stages
+            {models.length} Stages
           </span>
         </div>
 

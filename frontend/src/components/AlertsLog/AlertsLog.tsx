@@ -59,14 +59,13 @@ const VaultAlertsLog: React.FC = () => {
   const [isVerifying, setIsVerifying] = useState<boolean>(false);
   const [ledgerResult, setLedgerResult] = useState<LedgerVerifyResponse | null>(null);
   const [showLedgerModal, setShowLedgerModal] = useState<boolean>(false);
-  const [tamperLoading, setTamperLoading] = useState<boolean>(false);
   const [exportLoading, setExportLoading] = useState<boolean>(false);
+  const [showSummaryBreakdown, setShowSummaryBreakdown] = useState<boolean>(false);
 
   // Reason Code Prompt Modal State
   const [promptTarget, setPromptTarget] = useState<{ id: string; targetState: 'resolved' | 'false_positive' } | null>(null);
 
   const canExport = currentUser?.role === 'supervisor' || currentUser?.role === 'admin';
-  const isAdmin = currentUser?.role === 'admin';
 
   const isVault = mode === 'vault';
   const sourceAlerts = isVault
@@ -200,28 +199,6 @@ const VaultAlertsLog: React.FC = () => {
     }
   };
 
-  const handleTamperDemo = async () => {
-    if (filtered.length === 0) return;
-    if (!currentUser?.accessToken) {
-      showNotice('error', 'Sign in with an Administrator account to run the tamper demonstration.');
-      return;
-    }
-    const targetAlert = filtered[0];
-    setTamperLoading(true);
-    try {
-      const token = currentUser.accessToken;
-      await api.tamperDemo(targetAlert.id, token);
-      showNotice('error', `Simulated database tamper injected on ${targetAlert.id}!`);
-      // Re-verify immediately to display the live tampered breach!
-      const res = await api.verifyLedger(token);
-      setLedgerResult(res);
-    } catch (err: any) {
-      showNotice('error', 'Tamper demo failed: ' + err.message);
-    } finally {
-      setTamperLoading(false);
-    }
-  };
-
   const handleReasonSubmit = (reason: string) => {
     if (!promptTarget) return;
     updateAlertState(promptTarget.id, promptTarget.targetState, currentUser?.username || 'operator', reason);
@@ -245,7 +222,7 @@ const VaultAlertsLog: React.FC = () => {
   const fpStateCount = alerts.filter(a => a.state === 'false_positive').length;
 
   return (
-    <div className="flex-1 flex flex-col h-full overflow-y-auto min-h-0 p-4 md:p-7 lg:p-9 max-w-[1550px] w-full mx-auto space-y-5 bg-transparent text-txt-primary scroll-smooth">
+    <div className="flex-1 h-full overflow-y-auto min-h-0 p-4 md:p-7 lg:p-9 max-w-[1550px] w-full mx-auto space-y-5 bg-transparent text-txt-primary scroll-smooth">
       {/* Header */}
       <header className="shrink-0">
         <div className="text-[11px] text-txt-muted mb-1 flex items-center gap-1.5 font-medium">
@@ -334,22 +311,33 @@ const VaultAlertsLog: React.FC = () => {
 
       {/* Threat Distribution & Triage Lifecycle Strip */}
       <section className="spatial-glass p-4 shrink-0 space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-border-subtle">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-2.5 border-b border-border-subtle">
           <div className="flex items-center gap-2">
             <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
             <h2 className="text-xs font-bold uppercase tracking-wider text-txt-primary m-0">
-              {isVault ? 'Evidence Archive & Audit Intelligence' : 'Live Threat Intelligence & Triage Lifecycle'}
+              {isVault ? 'Evidence Summary & Breakdown' : 'Live Threat Breakdown'}
             </h2>
+            <span className="text-[10.5px] font-mono text-txt-muted">
+              ({sourceAlerts.length} records · {openStateCount} open · {resolvedStateCount} resolved)
+            </span>
           </div>
           <div className="flex items-center gap-2 text-[10px] text-txt-muted font-mono">
             <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-bold border border-emerald-500/20">
-              SHA-256 Local Audit Chain
+              SHA-256 Audit Chain
             </span>
-            <span>Total: {sourceAlerts.length} Records</span>
+            <button
+              type="button"
+              onClick={() => setShowSummaryBreakdown(prev => !prev)}
+              className="px-2.5 py-1 rounded-lg border border-border-default bg-surface/75 text-txt-primary font-sans font-bold text-[11px] hover:bg-surface cursor-pointer"
+            >
+              {showSummaryBreakdown ? 'Hide Breakdown' : 'Show Breakdown'}
+            </button>
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+        {showSummaryBreakdown && (
+          <>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
           <button
             onClick={() => setFilterType(filterType === 'weapon' ? '' : 'weapon')}
             className={`p-2.5 rounded-[10px] border text-left transition-all cursor-pointer ${
@@ -470,6 +458,8 @@ const VaultAlertsLog: React.FC = () => {
             Resolution Velocity: <strong className="text-emerald-600 dark:text-emerald-400">{alerts.length > 0 ? Math.round((resolvedStateCount / alerts.length) * 100) : 0}%</strong> cleared
           </div>
         </div>
+          </>
+        )}
       </section>
 
       {/* Filter Toolbar */}
@@ -1000,23 +990,6 @@ const VaultAlertsLog: React.FC = () => {
                         <div className={`text-sm font-bold mt-1 ${ledgerResult.intact ? 'text-status-success' : 'text-status-danger'}`}>
                           {ledgerResult.intact ? '0 Tampered' : `Broken at seq #${ledgerResult.brokenAtSeq}`}
                         </div>
-                      </div>
-                    </div>
-
-                    <div className="bg-surface/65 p-3 rounded-[10px] border border-border-subtle mt-3">
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="text-xs font-semibold text-txt-primary">Forensic Tamper Detection Demo</div>
-                        <button
-                          onClick={handleTamperDemo}
-                          disabled={tamperLoading || !isAdmin}
-                          className={`px-3 py-1.5 text-xs font-bold rounded-[8px] transition-colors shrink-0 ${
-                            isAdmin
-                              ? 'bg-status-danger-surface text-status-danger border border-status-danger-border hover:bg-status-danger/20'
-                              : 'bg-surface border border-border-subtle text-txt-muted cursor-not-allowed opacity-55'
-                          }`}
-                        >
-                          {tamperLoading ? 'Injecting...' : 'Simulate Tamper (Admin)'}
-                        </button>
                       </div>
                     </div>
                   </div>

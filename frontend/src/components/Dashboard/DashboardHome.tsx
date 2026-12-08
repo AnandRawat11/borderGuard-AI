@@ -24,7 +24,7 @@ export const DashboardHome: React.FC = () => {
 
       // Status dropdown filter
       if (statusFilter === 'needs_review' && a.reviewed) return false;
-      if (statusFilter === 'reviewed' && (!a.reviewed || a.state === 'resolved')) return false;
+      if (statusFilter === 'reviewed' && !a.reviewed) return false;
       if (statusFilter === 'resolved' && a.state !== 'resolved') return false;
 
       // Type dropdown filter
@@ -60,7 +60,18 @@ export const DashboardHome: React.FC = () => {
     if (evidencePanelRef.current) {
       evidencePanelRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
-    const label = shortcut === 'all' ? 'all' : shortcut === 'knife' ? 'guns & prohibited weapons' : shortcut === 'review' ? 'needs review' : 'saved';
+    const label =
+      shortcut === 'all'
+        ? 'all'
+        : shortcut === 'knife'
+        ? 'guns & prohibited weapons'
+        : shortcut === 'person'
+        ? 'person detection'
+        : shortcut === 'vehicle'
+        ? 'vehicle detection'
+        : shortcut === 'review'
+        ? 'needs review'
+        : 'saved';
     showNotice('success', `Showing ${label} evidence records`);
   };
 
@@ -96,7 +107,7 @@ export const DashboardHome: React.FC = () => {
   };
 
   return (
-    <div className="dashboard-shell flex-1 flex flex-col h-full overflow-y-auto px-4 md:px-8 py-5 max-w-[1650px] w-full mx-auto space-y-5">
+    <div className="dashboard-shell flex-1 h-full overflow-y-auto px-4 md:px-8 py-5 max-w-[1650px] w-full mx-auto space-y-5">
       
       {/* =========================================================================
           PAGE HEADER
@@ -113,7 +124,7 @@ export const DashboardHome: React.FC = () => {
             Surveillance overview
           </h1>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               onClick={handleExportSitRep}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] spatial-glass text-xs font-semibold text-txt-primary hover:bg-surface/90 hover:-translate-y-0.5 transition-all cursor-pointer"

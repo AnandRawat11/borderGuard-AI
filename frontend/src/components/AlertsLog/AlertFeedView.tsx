@@ -131,14 +131,12 @@ export const AlertFeedView: React.FC = () => {
   const [isVerifying, setIsVerifying] = useState<boolean>(false);
   const [ledgerResult, setLedgerResult] = useState<LedgerVerifyResponse | null>(null);
   const [showLedgerModal, setShowLedgerModal] = useState<boolean>(false);
-  const [tamperLoading, setTamperLoading] = useState<boolean>(false);
   const [exportLoading, setExportLoading] = useState<boolean>(false);
 
   // Reason Code Prompt Modal State
   const [promptTarget, setPromptTarget] = useState<{ id: string; targetState: 'resolved' | 'false_positive' } | null>(null);
 
   const canExport = currentUser?.role === 'supervisor' || currentUser?.role === 'admin';
-  const isAdmin = currentUser?.role === 'admin';
 
   // Close menus on outside click or Escape key and support keyboard arrow navigation
   useEffect(() => {
@@ -397,27 +395,6 @@ export const AlertFeedView: React.FC = () => {
     }
   };
 
-  const handleTamperDemo = async () => {
-    if (filtered.length === 0) return;
-    if (!currentUser?.accessToken) {
-      showNotice('error', 'Sign in with an Administrator account to run the tamper demonstration.');
-      return;
-    }
-    const targetAlert = filtered[0];
-    setTamperLoading(true);
-    try {
-      const token = currentUser.accessToken;
-      await api.tamperDemo(targetAlert.id, token);
-      showNotice('error', `Simulated database tamper injected on ${targetAlert.id}!`);
-      const res = await api.verifyLedger(token);
-      setLedgerResult(res);
-    } catch (err: any) {
-      showNotice('error', 'Tamper demo failed: ' + err.message);
-    } finally {
-      setTamperLoading(false);
-    }
-  };
-
   const handleReasonSubmit = (reason: string) => {
     if (!promptTarget) return;
     updateAlertState(promptTarget.id, promptTarget.targetState, currentUser?.username || 'operator', reason);
@@ -461,7 +438,7 @@ export const AlertFeedView: React.FC = () => {
   const emptyState = getEmptyStateMessage();
 
   return (
-    <div className="flex-1 flex flex-col h-full overflow-y-auto min-h-0 p-4 md:p-6 lg:p-8 max-w-[1440px] w-full mx-auto bg-transparent text-txt-primary font-sans">
+    <div className="flex-1 h-full overflow-y-auto min-h-0 p-4 md:p-6 lg:p-8 max-w-[1440px] w-full mx-auto bg-transparent text-txt-primary font-sans">
       {/* Main Clean Enterprise Surface */}
       <div className="bg-surface rounded-[12px] border border-border-default/80 px-5 py-6 sm:px-8 sm:py-7">
         {/* Page Heading */}
@@ -1387,23 +1364,6 @@ export const AlertFeedView: React.FC = () => {
                         <div className={`text-sm font-bold mt-1 ${ledgerResult.intact ? 'text-status-success' : 'text-status-danger'}`}>
                           {ledgerResult.intact ? '0 Tampered' : `Broken at seq #${ledgerResult.brokenAtSeq}`}
                         </div>
-                      </div>
-                    </div>
-
-                    <div className="bg-surface/65 p-3 rounded-[10px] border border-border-subtle mt-3">
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="text-xs font-semibold text-txt-primary">Forensic Tamper Detection Demo</div>
-                        <button
-                          onClick={handleTamperDemo}
-                          disabled={tamperLoading || !isAdmin}
-                          className={`px-3 py-1.5 text-xs font-bold rounded-[6px] transition-colors shrink-0 ${
-                            isAdmin
-                              ? 'bg-status-danger-surface text-status-danger border border-status-danger-border hover:bg-status-danger/20 cursor-pointer'
-                              : 'bg-surface border border-border-subtle text-txt-muted cursor-not-allowed opacity-55'
-                          }`}
-                        >
-                          {tamperLoading ? 'Injecting...' : 'Simulate Tamper (Admin)'}
-                        </button>
                       </div>
                     </div>
                   </div>

@@ -73,7 +73,12 @@ export const PatrolModal: React.FC<PatrolModalProps> = ({ alert, onClose, onAckn
   if (!alert) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/30 backdrop-blur-md">
+    <div
+      onClick={e => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-[210] flex items-center justify-center p-3 sm:p-4 bg-slate-950/30 backdrop-blur-md"
+    >
       <SpatialOverlay
         className="w-full max-w-lg ui-dialog spatial-glass-overlay overflow-hidden flex flex-col max-h-[92vh] text-txt-primary"
         role="dialog"

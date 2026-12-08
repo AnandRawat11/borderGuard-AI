@@ -50,7 +50,7 @@ const HardwareCameraCard: React.FC<HardwareCameraCardProps> = ({
       <div className="absolute top-0 left-0 right-0 z-10 p-2.5 bg-gradient-to-b from-[#050d17]/85 to-transparent flex items-center justify-between text-white font-mono text-[10.5px] pointer-events-none drop-shadow">
         <div className="flex items-center gap-2 min-w-0">
           <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[9px] font-bold tracking-wider shrink-0 ${
-            c.online ? 'bg-emerald-500/80 text-white animate-pulse' : 'bg-rose-500/80 text-white'
+            c.online ? 'bg-emerald-500/80 text-white' : 'bg-rose-500/80 text-white'
           }`}>
             <span className="w-1.5 h-1.5 rounded-full bg-white" />
             {c.online ? (localVideoUrl ? 'FILE' : isWebcam ? 'AI LIVE' : 'LIVE') : 'OFFLINE'}
@@ -290,6 +290,22 @@ export const CameraGrid: React.FC = () => {
 
   const [cols, maxCapacity] = layout.split(':').map(Number);
 
+  useEffect(() => {
+    if (!isAddModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsAddModalOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isAddModalOpen]);
+
+  const gridColsClass =
+    cols >= 4
+      ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4'
+      : cols === 3
+      ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
+      : 'grid-cols-1 sm:grid-cols-2';
+
   // Discover connected video input devices
   useEffect(() => {
     if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
@@ -447,7 +463,7 @@ export const CameraGrid: React.FC = () => {
   const emptySlotsCount = Math.max(0, maxCapacity - totalActiveOnWall);
 
   return (
-    <div className="flex-1 flex flex-col h-full overflow-y-auto p-4 md:p-7 lg:p-9 max-w-[1550px] w-full mx-auto space-y-5 bg-transparent">
+    <div className="flex-1 h-full overflow-y-auto p-4 md:p-7 lg:p-9 max-w-[1550px] w-full mx-auto space-y-5 bg-transparent">
       {/* Header */}
       <div>
         <div className="text-[11px] text-txt-muted mb-1 flex items-center gap-1.5 font-medium">
@@ -459,7 +475,7 @@ export const CameraGrid: React.FC = () => {
           <h1 className="text-2xl md:text-[26px] font-extrabold tracking-tight text-txt-primary font-display m-0 leading-tight">
             Tactical Video Wall Matrix
           </h1>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               onClick={handleFullscreenWall}
               className="inline-flex items-center gap-2 px-3.5 py-2 rounded-[10px] spatial-glass text-xs font-bold text-txt-primary hover:bg-surface/90 hover:-translate-y-0.5 transition-all"
@@ -578,12 +594,7 @@ export const CameraGrid: React.FC = () => {
         ref={wallRef}
         className="spatial-glass rounded-[12px] p-3 md:p-4"
       >
-        <div
-          className="grid gap-3 transition-all"
-          style={{
-            gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`
-          }}
-        >
+        <div className={`grid gap-3 transition-all ${gridColsClass}`}>
           {/* 1. SECTOR & LOCAL CAMERAS */}
           {cams.map(c => {
             const isWebcam = isCamWebcamActive(c.id);
@@ -631,7 +642,7 @@ export const CameraGrid: React.FC = () => {
           onClick={e => e.target === e.currentTarget && setIsAddModalOpen(false)}
           className="fixed inset-0 z-[200] bg-slate-950/30 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
         >
-          <SpatialOverlay className="ui-dialog spatial-glass-overlay max-w-[480px] w-full p-6 space-y-4">
+          <SpatialOverlay className="ui-dialog spatial-glass-overlay max-w-[480px] w-full my-auto max-h-[90vh] overflow-y-auto p-5 sm:p-6 space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-border-subtle">
               <h2 className="text-base font-bold font-display text-txt-primary m-0">
                 Add a Video Feed

@@ -1,8 +1,9 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { Camera, Alert, PageId, DetectionBox, TypeMeta, AlertState, WatchlistEntry } from '../types';
+import { Camera, Alert, PageId, DetectionBox, TypeMeta, AlertState, WatchlistEntry, FenceRule } from '../types';
 import { captureFrameWithBoxes } from '../services/evidenceCapture';
 import { api, UserAuth, MetricsResponse, ReadinessResponse } from '../services/api';
 import { soundService } from '../services/soundService';
+import { evaluateDetectionAgainstRules } from '../utils/fenceRules';
 import {
   isWebcamCapable,
   DEFAULT_WEBCAM_CAMERA_ID,
@@ -157,6 +158,11 @@ interface AppContextType {
   bulkUpdateAlerts: (ids: string[], state: AlertState, reasonCode?: string, notes?: string) => Promise<void>;
   watchlistEntries: WatchlistEntry[];
   refreshWatchlist: () => Promise<void>;
+  fenceRules: FenceRule[];
+  refreshFenceRules: () => Promise<void>;
+  createFenceRule: (rule: Partial<FenceRule>) => Promise<FenceRule>;
+  toggleFenceRule: (ruleId: string) => Promise<void>;
+  deleteFenceRule: (ruleId: string) => Promise<void>;
   addCamera: (cameraData: Partial<Camera> & { name: string; rtspUrl?: string }) => Promise<Camera>;
   removeCamera: (camId: string) => Promise<void>;
   localStreams: Record<string, MediaStream>;
@@ -346,6 +352,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [watchlistEntries, setWatchlistEntries] = useState<WatchlistEntry[]>([]);
   const watchlistEntriesRef = useRef<WatchlistEntry[]>([]);
+  const [fenceRules, setFenceRules] = useState<FenceRule[]>([]);
+  const fenceRulesRef = useRef<FenceRule[]>([]);
+  const prevCentroidsRef = useRef<Map<string, [number, number]>>(new Map());
+  const ruleCooldownsRef = useRef<Map<string, number>>(new Map());
+  const ruleLatchesRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    fenceRulesRef.current = fenceRules;
+  }, [fenceRules]);
 
   const refreshWatchlist = useCallback(async () => {
     try {
@@ -432,15 +447,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
 
         const pingStart = performance.now();
-        const [camsRes, alertsRes, metricsRes, readyRes] = await Promise.all([
+        const [camsRes, alertsRes, metricsRes, readyRes, fenceRulesRes] = await Promise.all([
           api.getCameras(token).catch(() => null),
           api.getAlerts(undefined, token).catch(() => null),
           api.getMetrics(token).catch(() => null),
-          api.getReadiness().catch(() => null)
+          api.getReadiness().catch(() => null),
+          api.getFenceRules(undefined, token).catch(() => null)
         ]);
         if (!mounted) return;
         setLatencyPingMs(Math.round(performance.now() - pingStart));
         setApiAvailable(Boolean(camsRes || alertsRes || metricsRes || readyRes));
+        if (fenceRulesRes) {
+          setFenceRules(fenceRulesRes);
+          fenceRulesRef.current = fenceRulesRes;
+        }
         if (camsRes) {
           setCams(prev => {
             const localOnly = prev.filter(c => c.isLocal);
@@ -1180,164 +1200,233 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           } else if (supportingWeaponHits.length === 0) {
             weaponLatchedRef.current = false;
           }
-          // 2. Virtual Fence & Suspicious Activity Analysis (Near or Inside Fence)
-          else if (pPerson) {
-            const bottomY = pPerson.top + pPerson.h;
-            const personAspect = pPerson.w / Math.max(pPerson.h, 1);
+          // 2. Virtual Fence & Configurable Rule Analysis
+          else {
+            const camActiveRules = fenceRulesRef.current.filter(r => r.cameraId === detectionCam.id && r.enabled);
             const nowTime = Date.now();
 
-            // A) INSIDE THE FENCE (BREACH / INTRUSION) — bottomY >= 72%
-            if (bottomY >= 72) {
-              setIsFenceBreached(true);
-              setFenceStatus('breach');
-              bufferTrackerRef.current.firstSeen = null;
-              bufferTrackerRef.current.alerted = false;
+            if (camActiveRules.length > 0 && boxes.length > 0) {
+              let highestMatched: FenceRule | null = null;
+              let matchedBox: DetectionBox | null = null;
+              const nextCentroids = new Map<string, [number, number]>();
 
-              // Send only ONE alert while person is in the boundary line. Cooldown is 3 minutes.
-              if (!intrusionLatchedRef.current && (nowTime - lastIntrusionRef.current > ALERT_COOLDOWN_MS) && armed) {
-                intrusionLatchedRef.current = true;
-                lastIntrusionRef.current = nowTime;
-                const snap = captureFrameWithBoxes(sourceEl, boxes, osdMeta);
-                const newAlert = mkAlert(
-                  'intrusion',
+              for (let bi = 0; bi < boxes.length; bi++) {
+                const b = boxes[bi];
+                const trackKey = b.class === 'person' && activePersonTrackId
+                  ? `${detectionCam.id}:person:${activePersonTrackId}`
+                  : `${detectionCam.id}:${b.class}:${bi}`;
+                const currCentroid: [number, number] = [b.left + b.w / 2, b.top + b.h / 2];
+                const prevCentroid = prevCentroidsRef.current.get(trackKey) || null;
+                nextCentroids.set(trackKey, currCentroid);
+
+                const hit = evaluateDetectionAgainstRules(
                   detectionCam.id,
-                  0,
-                  `Critical Breach: Target penetrated inside protected perimeter boundary (${activePersonTrackId || 'Track'})`,
-                  false,
-                  snap,
-                  Math.round(pPerson.score * 100),
-                  'detector',
-                  detectionCam,
-                  activePersonTrackId || '#101',
-                  'verified_ai',
-                  1
+                  { left: b.left, top: b.top, w: b.w, h: b.h, className: b.class || 'object', score: b.score ?? 0.5 },
+                  prevCentroid,
+                  camActiveRules
                 );
-                newAlert.sev = 'high';
-                addAlert(newAlert);
+                if (hit && (!highestMatched || (hit.severity === 'high' && highestMatched.severity !== 'high'))) {
+                  highestMatched = hit;
+                  matchedBox = b;
+                }
               }
-            }
-            // B) NEAR THE FENCE (WARNING BUFFER ZONE: 52% <= bottomY < 72%)
-            else if (bottomY >= 52) {
-              setFenceStatus('near_warning');
-              setIsFenceBreached(false);
+              prevCentroidsRef.current = nextCentroids;
 
-              // Reset intrusion latch if target moves back out of deep breach into buffer
-              if (bottomY < 68) {
-                intrusionLatchedRef.current = false;
-              }
+              if (highestMatched && matchedBox) {
+                const latchKey = `${detectionCam.id}:${highestMatched.id}`;
+                const cooldownMs = Math.max(5, highestMatched.cooldownSeconds || 30) * 1000;
+                const lastRuleTime = ruleCooldownsRef.current.get(latchKey) || 0;
+                setIsFenceBreached(highestMatched.severity === 'high');
+                setFenceStatus(highestMatched.severity === 'high' ? 'breach' : 'near_warning');
 
-              // Check 1: Suspicious Crawling / Crouching infiltration posture
-              const isCrawling = personAspect > 0.72 || (pPerson.h < 26 && bottomY > 58);
-              if (isCrawling && !crawlLatchedRef.current && (nowTime - lastIntrusionRef.current > ALERT_COOLDOWN_MS) && armed) {
-                crawlLatchedRef.current = true;
-                lastIntrusionRef.current = nowTime;
-                const snap = captureFrameWithBoxes(sourceEl, boxes, osdMeta);
-                const newAlert = mkAlert(
-                  'intrusion',
-                  detectionCam.id,
-                  0,
-                  `Suspicious Infiltration: Low-profile crawling/crouching motion near virtual fence (${activePersonTrackId || 'Track'})`,
-                  false,
-                  snap,
-                  Math.round(pPerson.score * 100),
-                  'detector',
-                  detectionCam,
-                  activePersonTrackId || '#101',
-                  'verified_ai',
-                  1
-                );
-                newAlert.sev = 'high';
-                addAlert(newAlert);
+                if (!ruleLatchesRef.current.has(latchKey) && (nowTime - lastRuleTime > cooldownMs) && armed) {
+                  ruleLatchesRef.current.add(latchKey);
+                  ruleCooldownsRef.current.set(latchKey, nowTime);
+                  const snap = captureFrameWithBoxes(sourceEl, boxes, osdMeta);
+                  const alertType = highestMatched.ruleType === 'loiter_zone' ? 'loiter' : 'intrusion';
+                  const newAlert = mkAlert(
+                    alertType,
+                    detectionCam.id,
+                    0,
+                    `Rule Triggered [${highestMatched.name}]: ${(matchedBox.class || 'TARGET').toUpperCase()} detected in ${highestMatched.ruleType.replace('_', ' ')} (${activePersonTrackId || 'Track'})`,
+                    false,
+                    snap,
+                    Math.round((matchedBox.score || 0.75) * 100),
+                    'detector',
+                    detectionCam,
+                    activePersonTrackId || '#R-101',
+                    'verified_ai',
+                    1
+                  );
+                  newAlert.sev = highestMatched.severity;
+                  newAlert.ruleId = highestMatched.id;
+                  addAlert(newAlert);
+                }
+              } else {
+                camActiveRules.forEach(r => ruleLatchesRef.current.delete(`${detectionCam.id}:${r.id}`));
+                if (nowTime - lastIntrusionRef.current > 2000) {
+                  setIsFenceBreached(false);
+                  setFenceStatus('clear');
+                }
               }
+            } else if (pPerson) {
+              const bottomY = pPerson.top + pPerson.h;
+              const personAspect = pPerson.w / Math.max(pPerson.h, 1);
 
-              // Check 2: Suspicious lingering / prowling near fence (> 2.5 seconds)
-              const bt = bufferTrackerRef.current;
-              if (!bt.firstSeen) {
-                bt.firstSeen = nowTime;
-                bt.alerted = false;
-              } else if (nowTime - bt.firstSeen >= 2500 && !bt.alerted && (nowTime - lastBufferLoiterRef.current > ALERT_COOLDOWN_MS) && armed) {
-                bt.alerted = true;
-                lastBufferLoiterRef.current = nowTime;
-                const snap = captureFrameWithBoxes(sourceEl, boxes, osdMeta);
-                const newAlert = mkAlert(
-                  'loiter',
-                  detectionCam.id,
-                  0,
-                  `Suspicious Activity: Subject lingering/prowling near virtual fence buffer zone (${activePersonTrackId || 'Track'})`,
-                  false,
-                  snap,
-                  Math.round(pPerson.score * 100),
-                  'detector',
-                  detectionCam,
-                  activePersonTrackId || '#101',
-                  'verified_ai',
-                  1
-                );
-                newAlert.sev = 'med';
-                addAlert(newAlert);
+              // A) INSIDE THE FENCE (BREACH / INTRUSION) — bottomY >= 72%
+              if (bottomY >= 72) {
+                setIsFenceBreached(true);
+                setFenceStatus('breach');
+                bufferTrackerRef.current.firstSeen = null;
+                bufferTrackerRef.current.alerted = false;
+
+                // Send only ONE alert while person is in the boundary line.
+                if (!intrusionLatchedRef.current && (nowTime - lastIntrusionRef.current > ALERT_COOLDOWN_MS) && armed) {
+                  intrusionLatchedRef.current = true;
+                  lastIntrusionRef.current = nowTime;
+                  const snap = captureFrameWithBoxes(sourceEl, boxes, osdMeta);
+                  const newAlert = mkAlert(
+                    'intrusion',
+                    detectionCam.id,
+                    0,
+                    `Critical Breach: Target penetrated inside protected perimeter boundary (${activePersonTrackId || 'Track'})`,
+                    false,
+                    snap,
+                    Math.round(pPerson.score * 100),
+                    'detector',
+                    detectionCam,
+                    activePersonTrackId || '#101',
+                    'verified_ai',
+                    1
+                  );
+                  newAlert.sev = 'high';
+                  addAlert(newAlert);
+                }
               }
-            }
-            // C) OUTSIDE AND FAR FROM FENCE
-            else {
-              intrusionLatchedRef.current = false;
-              crawlLatchedRef.current = false;
-              bufferTrackerRef.current.firstSeen = null;
-              bufferTrackerRef.current.alerted = false;
-              if (nowTime - lastIntrusionRef.current > 2000) {
+              // B) NEAR THE FENCE (WARNING BUFFER ZONE: 52% <= bottomY < 72%)
+              else if (bottomY >= 52) {
+                setFenceStatus('near_warning');
                 setIsFenceBreached(false);
-                setFenceStatus('clear');
-              }
-            }
 
-            // 3. Stationary Loitering Check (> 4 seconds anywhere in frame)
-            const cx = pPerson.left + pPerson.w / 2;
-            const cy = pPerson.top + pPerson.h / 2;
-            const lt = loiterTrackerRef.current;
-            const curTime = Date.now();
-            lt.lastSeen = curTime;
+                // Reset intrusion latch if target moves back out of deep breach into buffer
+                if (bottomY < 68) {
+                  intrusionLatchedRef.current = false;
+                }
 
-            if (!lt.firstSeen || !lt.center) {
-              lt.firstSeen = curTime;
-              lt.center = { cx, cy };
-              lt.alerted = false;
-            } else {
-              const dist = Math.hypot(cx - lt.center.cx, cy - lt.center.cy);
-              if (dist < 15) {
-                if (curTime - lt.firstSeen >= 4000 && !lt.alerted && (curTime - lastLoiterRef.current > ALERT_COOLDOWN_MS) && armed) {
-                  lt.alerted = true;
-                  lastLoiterRef.current = curTime;
+                // Check 1: Suspicious Crawling / Crouching infiltration posture
+                const isCrawling = personAspect > 0.72 || (pPerson.h < 26 && bottomY > 58);
+                if (isCrawling && !crawlLatchedRef.current && (nowTime - lastIntrusionRef.current > ALERT_COOLDOWN_MS) && armed) {
+                  crawlLatchedRef.current = true;
+                  lastIntrusionRef.current = nowTime;
+                  const snap = captureFrameWithBoxes(sourceEl, boxes, osdMeta);
+                  const newAlert = mkAlert(
+                    'intrusion',
+                    detectionCam.id,
+                    0,
+                    `Suspicious Infiltration: Low-profile crawling/crouching motion near virtual fence (${activePersonTrackId || 'Track'})`,
+                    false,
+                    snap,
+                    Math.round(pPerson.score * 100),
+                    'detector',
+                    detectionCam,
+                    activePersonTrackId || '#101',
+                    'verified_ai',
+                    1
+                  );
+                  newAlert.sev = 'high';
+                  addAlert(newAlert);
+                }
+
+                // Check 2: Suspicious lingering / prowling near fence (> 2.5 seconds)
+                const bt = bufferTrackerRef.current;
+                if (!bt.firstSeen) {
+                  bt.firstSeen = nowTime;
+                  bt.alerted = false;
+                } else if (nowTime - bt.firstSeen >= 2500 && !bt.alerted && (nowTime - lastBufferLoiterRef.current > ALERT_COOLDOWN_MS) && armed) {
+                  bt.alerted = true;
+                  lastBufferLoiterRef.current = nowTime;
                   const snap = captureFrameWithBoxes(sourceEl, boxes, osdMeta);
                   const newAlert = mkAlert(
                     'loiter',
                     detectionCam.id,
                     0,
-                    `Individual stationary 4s+ in ${detectionCam.name.split('·')[0].trim()} perimeter (Live AI Loiter)`,
+                    `Suspicious Activity: Subject lingering/prowling near virtual fence buffer zone (${activePersonTrackId || 'Track'})`,
                     false,
                     snap,
                     Math.round(pPerson.score * 100),
                     'detector',
-                    detectionCam
+                    detectionCam,
+                    activePersonTrackId || '#101',
+                    'verified_ai',
+                    1
                   );
+                  newAlert.sev = 'med';
                   addAlert(newAlert);
                 }
-              } else {
+              }
+              // C) OUTSIDE AND FAR FROM FENCE
+              else {
+                intrusionLatchedRef.current = false;
+                crawlLatchedRef.current = false;
+                bufferTrackerRef.current.firstSeen = null;
+                bufferTrackerRef.current.alerted = false;
+                if (nowTime - lastIntrusionRef.current > 2000) {
+                  setIsFenceBreached(false);
+                  setFenceStatus('clear');
+                }
+              }
+
+              // 3. Stationary Loitering Check (> 4 seconds anywhere in frame)
+              const cx = pPerson.left + pPerson.w / 2;
+              const cy = pPerson.top + pPerson.h / 2;
+              const lt = loiterTrackerRef.current;
+              const curTime = Date.now();
+              lt.lastSeen = curTime;
+
+              if (!lt.firstSeen || !lt.center) {
                 lt.firstSeen = curTime;
                 lt.center = { cx, cy };
                 lt.alerted = false;
+              } else {
+                const dist = Math.hypot(cx - lt.center.cx, cy - lt.center.cy);
+                if (dist < 15) {
+                  if (curTime - lt.firstSeen >= 4000 && !lt.alerted && (curTime - lastLoiterRef.current > ALERT_COOLDOWN_MS) && armed) {
+                    lt.alerted = true;
+                    lastLoiterRef.current = curTime;
+                    const snap = captureFrameWithBoxes(sourceEl, boxes, osdMeta);
+                    const newAlert = mkAlert(
+                      'loiter',
+                      detectionCam.id,
+                      0,
+                      `Individual stationary 4s+ in ${detectionCam.name.split('·')[0].trim()} perimeter (Live AI Loiter)`,
+                      false,
+                      snap,
+                      Math.round(pPerson.score * 100),
+                      'detector',
+                      detectionCam
+                    );
+                    addAlert(newAlert);
+                  }
+                } else {
+                  lt.firstSeen = curTime;
+                  lt.center = { cx, cy };
+                  lt.alerted = false;
+                }
               }
-            }
-          } else {
-            // Reset latches when person completely leaves camera
-            intrusionLatchedRef.current = false;
-            crawlLatchedRef.current = false;
-            watchlistLatchedRef.current = false;
-            bufferTrackerRef.current.firstSeen = null;
-            bufferTrackerRef.current.alerted = false;
-            setIsFenceBreached(false);
-            setFenceStatus('clear');
-            if (loiterTrackerRef.current.firstSeen && Date.now() - (loiterTrackerRef.current.lastSeen || 0) > 2000) {
-              loiterTrackerRef.current.firstSeen = null;
-              loiterTrackerRef.current.alerted = false;
+            } else {
+              // Reset latches when targets leave camera
+              intrusionLatchedRef.current = false;
+              crawlLatchedRef.current = false;
+              watchlistLatchedRef.current = false;
+              bufferTrackerRef.current.firstSeen = null;
+              bufferTrackerRef.current.alerted = false;
+              prevCentroidsRef.current.clear();
+              setIsFenceBreached(false);
+              setFenceStatus('clear');
+              if (loiterTrackerRef.current.firstSeen && Date.now() - (loiterTrackerRef.current.lastSeen || 0) > 2000) {
+                loiterTrackerRef.current.firstSeen = null;
+                loiterTrackerRef.current.alerted = false;
+              }
             }
           }
 
@@ -1693,8 +1782,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const toggleCamOnline = async (id: string) => {
+    const target = cams.find(c => c.id === id);
+    const nextOnline = !(target?.online);
     const prevCams = [...cams];
     setCams(prev => prev.map(c => c.id === id ? { ...c, online: !c.online } : c));
+    if (target?.isLocal) {
+      showNotice('success', `Camera ${target.name || id} is now ${nextOnline ? 'Online' : 'Offline'}.`);
+      return;
+    }
     try {
       const updated = await api.toggleCamera(id, currentUser?.accessToken);
       setCams(prev => prev.map(c => c.id === id ? { ...c, ...updated } : c));
@@ -1707,8 +1802,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const toggleCamNight = async (id: string) => {
+    const target = cams.find(c => c.id === id);
     const prevCams = [...cams];
     setCams(prev => prev.map(c => c.id === id ? { ...c, night: !c.night } : c));
+    if (target?.isLocal) {
+      return;
+    }
     try {
       const updated = await api.toggleNight(id, currentUser?.accessToken);
       setCams(prev => prev.map(c => c.id === id ? { ...c, ...updated } : c));
@@ -1880,6 +1979,65 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const refreshFenceRules = async (): Promise<void> => {
+    try {
+      const rules = await api.getFenceRules(undefined, currentUser?.accessToken);
+      setFenceRules(rules);
+      fenceRulesRef.current = rules;
+    } catch (err: any) {
+      showNotice('error', `Failed to refresh fence rules: ${err.message}`);
+    }
+  };
+
+  const createFenceRule = async (rule: Partial<FenceRule>): Promise<FenceRule> => {
+    try {
+      const created = await api.createFenceRule(rule, currentUser?.accessToken);
+      setFenceRules(prev => {
+        const next = [...prev.filter(r => r.id !== created.id), created];
+        fenceRulesRef.current = next;
+        return next;
+      });
+      showNotice('success', `Virtual fence rule "${created.name}" activated.`);
+      return created;
+    } catch (err: any) {
+      showNotice('error', `Failed to create fence rule: ${err.message}`);
+      throw err;
+    }
+  };
+
+  const toggleFenceRule = async (ruleId: string): Promise<void> => {
+    const prevRules = [...fenceRules];
+    try {
+      const updated = await api.toggleFenceRule(ruleId, currentUser?.accessToken);
+      setFenceRules(prev => {
+        const next = prev.map(r => (r.id === ruleId ? updated : r));
+        fenceRulesRef.current = next;
+        return next;
+      });
+      showNotice('success', `Rule "${updated.name}" ${updated.enabled ? 'enabled' : 'disabled'}.`);
+    } catch (err: any) {
+      setFenceRules(prevRules);
+      fenceRulesRef.current = prevRules;
+      showNotice('error', `Failed to toggle fence rule: ${err.message}`);
+      throw err;
+    }
+  };
+
+  const deleteFenceRule = async (ruleId: string): Promise<void> => {
+    try {
+      await api.deleteFenceRule(ruleId, currentUser?.accessToken);
+      setFenceRules(prev => {
+        const next = prev.filter(r => r.id !== ruleId);
+        fenceRulesRef.current = next;
+        return next;
+      });
+      showNotice('success', 'Virtual fence rule deleted.');
+    } catch (err: any) {
+      showNotice('error', `Failed to delete fence rule: ${err.message}`);
+      throw err;
+    }
+  };
+
   const login = async (username: string, password: string) => {
     try {
       const auth = await api.login(username, password);
@@ -2016,6 +2174,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         bulkUpdateAlerts,
         watchlistEntries,
         refreshWatchlist,
+        fenceRules,
+        refreshFenceRules,
+        createFenceRule,
+        toggleFenceRule,
+        deleteFenceRule,
         addCamera,
         removeCamera,
         localStreams,

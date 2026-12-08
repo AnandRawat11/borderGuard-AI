@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import { useApp } from '../context/AppContext';
 import { PageId } from '../types';
@@ -53,17 +53,20 @@ export const Sidebar: React.FC = () => {
   ];
 
   const systemNav: NavItem[] = [
+    { id: 'cam-config', label: 'Cameras & rules', icon: 'ti-settings', adminOnly: false },
+  ];
+
+  const advancedNav: NavItem[] = [
     { id: 'models', label: 'Audit & access', icon: 'ti-shield-lock' },
     { id: 'watchlist', label: 'Watchlist references', icon: 'ti-fingerprint' },
     { id: 'features', label: 'Feature controls', icon: 'ti-adjustments-horizontal' },
-    { id: 'cam-config', label: 'Settings', icon: 'ti-settings', adminOnly: false },
     { id: 'dashboard-settings', label: 'Dashboard config', icon: 'ti-adjustments', adminOnly: true },
-  ];
-
-  const intelligenceNav: NavItem[] = [
     { id: 'ai-investigation', label: 'Incident investigation', icon: 'ti-brain' },
     { id: 'ai-briefing', label: 'Surveillance briefing', icon: 'ti-file-report' },
   ];
+
+  const isAdvancedActive = advancedNav.some(item => item.id === currentPage);
+  const [showAdvancedNav, setShowAdvancedNav] = useState<boolean>(isAdvancedActive);
 
   const renderSectionHeader = (title: string) =>
     (!sidebarCollapsed || mobileMenuOpen) ? (
@@ -240,17 +243,36 @@ export const Sidebar: React.FC = () => {
           </div>
 
           <div>
-            {renderSectionHeader('SYSTEM')}
+            {renderSectionHeader('CONFIGURATION')}
             <div className="space-y-0.5">
               {systemNav.map(item => renderNavItem(item, 'text-[12.5px]', 'neutral'))}
             </div>
           </div>
 
-          <div>
-            {renderSectionHeader('INTELLIGENCE')}
-            <div className="space-y-0.5">
-              {intelligenceNav.map(item => renderNavItem(item, 'text-[12.5px]', 'ai'))}
-            </div>
+          <div className="pt-1 border-t border-border-subtle/70">
+            {(!sidebarCollapsed || mobileMenuOpen) ? (
+              <button
+                type="button"
+                onClick={() => setShowAdvancedNav(prev => !prev)}
+                className="w-full px-3 py-1.5 flex items-center justify-between text-[10px] font-bold uppercase tracking-[0.12em] text-txt-muted hover:text-txt-primary transition-colors cursor-pointer"
+              >
+                <span>Advanced Tools</span>
+                <i className={`ti ${showAdvancedNav ? 'ti-chevron-up' : 'ti-chevron-down'} text-xs`} aria-hidden="true" />
+              </button>
+            ) : (
+              renderSectionHeader('TOOLS')
+            )}
+            {(showAdvancedNav || (sidebarCollapsed && !mobileMenuOpen)) && (
+              <div className="space-y-0.5 mt-1">
+                {advancedNav.map(item =>
+                  renderNavItem(
+                    item,
+                    'text-[12px]',
+                    item.id.startsWith('ai-') ? 'ai' : 'neutral'
+                  )
+                )}
+              </div>
+            )}
           </div>
         </div>
       </aside>
