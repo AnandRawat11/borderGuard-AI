@@ -26,7 +26,7 @@ export const DashboardSettings: React.FC = () => {
   useEffect(() => {
     if (!isAdmin) return;
     fetchStatus();
-  }, [isAdmin]);
+  }, [isAdmin, currentUser?.accessToken]);
 
   async function fetchStatus() {
     setLoadingStatus(true);
@@ -361,7 +361,7 @@ export const DashboardSettings: React.FC = () => {
                       type="text"
                       value={modelName}
                       onChange={e => setModelName(e.target.value)}
-                      placeholder="e.g. gemini-1.5-flash, gemini-2.0-flash, or agent37-tactical"
+                      placeholder="e.g. gemini-2.5-flash, gemini-2.0-flash, gpt-4o-mini, or agent37-tactical"
                       className="w-full bg-surface/90 border border-border-default rounded-[10px] px-3 py-1.5 text-[12px] text-txt-primary placeholder:text-txt-muted font-mono focus:outline-none focus:ring-1 focus:ring-primary-border"
                     />
                   </div>
@@ -411,7 +411,7 @@ export const DashboardSettings: React.FC = () => {
 
         <div className="flex items-center gap-2 text-[11px] text-txt-muted px-1">
           <i className="ti ti-shield-lock text-emerald-500 shrink-0" aria-hidden="true" />
-          <span>Keys encrypted at rest (AES-256-GCM). AI outputs are advisory; supervisor review required.</span>
+          <span>Keys encrypted at rest (AES-256-GCM) or loaded from backend .env (AGENT37_API_KEY). Built-in Local Tactical Analytics runs automatically when no external key is set.</span>
         </div>
       </div>
     </div>

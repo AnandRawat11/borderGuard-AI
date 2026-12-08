@@ -293,6 +293,7 @@ export interface SingleFrameAnalysis {
   detectorAvailable?: boolean;
   detectorError?: string | null;
   detectorModel: string;
+  lowLightApplied?: boolean;
 }
 
 export interface CameraDetectionsResponse {
@@ -1101,7 +1102,7 @@ export const api = {
     return res.json();
   },
 
-  async processSingleFrame(camId: string, file?: File, token?: string): Promise<SingleFrameAnalysis> {
+  async processSingleFrame(camId: string, file?: File, token?: string, lowLight?: boolean): Promise<SingleFrameAnalysis> {
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
 
@@ -1112,7 +1113,8 @@ export const api = {
       body = formData;
     }
 
-    const res = await fetch(`${API_BASE}/cameras/${camId}/process-frame`, {
+    const qs = typeof lowLight === 'boolean' ? `?low_light=${lowLight}` : '';
+    const res = await fetch(`${API_BASE}/cameras/${camId}/process-frame${qs}`, {
       method: 'POST',
       headers,
       body

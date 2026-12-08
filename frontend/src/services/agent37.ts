@@ -88,6 +88,8 @@ export interface InvestigationResult {
   alert_id: string;
   investigation: Investigation;
   correlated_count: number;
+  engine?: string;
+  fallback_reason?: string;
 }
 
 export async function investigateAlert(alert_id: string, token?: string): Promise<InvestigationResult> {
@@ -114,6 +116,8 @@ export interface BriefingResult {
   alert_count: number;
   type_counts: Record<string, number>;
   sev_counts: Record<string, number>;
+  engine?: string;
+  fallback_reason?: string;
   briefing: Briefing;
 }
 

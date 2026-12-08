@@ -30,10 +30,18 @@ test('CameraConfig integrates configurable fence rules and avoids fake RTSP plac
 test('api client exposes RTSP onboarding probe and aiDetection supports offline VITE_TFJS_MODEL_URL', () => {
   const api = readSource('services/api.ts');
   const aiDet = readSource('services/aiDetection.ts');
+  const camConfig = readSource('components/CameraConfig/CameraConfig.tsx');
+  const viewport = readSource('components/LiveMonitor/CamViewport.tsx');
+  const offlineScript = fs.readFileSync(path.resolve(process.cwd(), 'scripts', 'fetch-offline-tfjs.mjs'), 'utf8');
+
   assert.match(api, /testCameraOnboarding/);
   assert.match(api, /cameras\/onboard-test/);
+  assert.match(api, /low_light=/);
+  assert.match(camConfig, /probeResult\?\.measuredFps/);
+  assert.match(viewport, /lowLightApplied/);
   assert.match(aiDet, /VITE_TFJS_MODEL_URL/);
   assert.match(aiDet, /modelUrl/);
+  assert.match(offlineScript, /weightsManifest/);
 });
 
 test('EvidenceModal does not inject hardcoded empty SHA-256 hash when missing', () => {

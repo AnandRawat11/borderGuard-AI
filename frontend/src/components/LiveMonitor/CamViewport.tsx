@@ -82,9 +82,9 @@ export const CamViewport: React.FC = () => {
             if (blob) {
               try {
                 const file = new File([blob], 'webcam_snapshot.jpg', { type: 'image/jpeg' });
-                const res = await api.processSingleFrame(cam.id, file, currentUser?.accessToken);
+                const res = await api.processSingleFrame(cam.id, file, currentUser?.accessToken, cam.night ? true : undefined);
                 setAnalysisResult(res);
-                setStepInfo(`Webcam frame analyzed: ${res.numDetections} objects (${res.processingTimeMs}ms)`);
+                setStepInfo(`Webcam frame analyzed: ${res.numDetections} objects (${res.processingTimeMs}ms)${res.lowLightApplied ? ' · CLAHE' : ''}`);
               } catch (err) {
                 console.warn('Backend analysis of webcam frame:', err);
               }
@@ -97,9 +97,9 @@ export const CamViewport: React.FC = () => {
         setFrozenFrameUrl(url);
         setStepInfo(`Captured instantaneous snapshot at ${new Date().toLocaleTimeString()}`);
         try {
-          const res = await api.processSingleFrame(cam.id, undefined, currentUser?.accessToken);
+          const res = await api.processSingleFrame(cam.id, undefined, currentUser?.accessToken, cam.night ? true : undefined);
           setAnalysisResult(res);
-          setStepInfo(`Analyzed frame: ${res.numDetections} objects (${res.processingTimeMs}ms)`);
+          setStepInfo(`Analyzed frame: ${res.numDetections} objects (${res.processingTimeMs}ms)${res.lowLightApplied ? ' · CLAHE' : ''}`);
         } catch (err) {
           console.warn('Backend analysis of single frame:', err);
         }
@@ -186,16 +186,16 @@ export const CamViewport: React.FC = () => {
         console.warn('Client detection fallback:', clientErr);
       }
 
-      // 2. Server-Side YOLOv5/YOLOv8 ONNX Detection
+      // 2. Server-Side YOLOv5/YOLOv8 ONNX Detection (respects IR Night / low-light CLAHE when active)
       try {
-        const res = await api.processSingleFrame(cam.id, file, currentUser?.accessToken);
+        const res = await api.processSingleFrame(cam.id, file, currentUser?.accessToken, cam.night ? true : undefined);
         if (res.detections && res.detections.length > 0) {
           // If backend returned detections, use high-accuracy YOLO ONNX detections
           setAnalysisResult(res);
-          setStepInfo(`YOLO ONNX: ${res.detections.length} target${res.detections.length !== 1 ? 's' : ''} (${res.processingTimeMs}ms)`);
+          setStepInfo(`YOLO ONNX: ${res.detections.length} target${res.detections.length !== 1 ? 's' : ''} (${res.processingTimeMs}ms)${res.lowLightApplied ? ' · CLAHE' : ''}`);
         } else if (clientDets.length === 0) {
           setAnalysisResult(res);
-          setStepInfo(`0 targets detected (${res.processingTimeMs}ms)`);
+          setStepInfo(`0 targets detected (${res.processingTimeMs}ms)${res.lowLightApplied ? ' · CLAHE' : ''}`);
         }
       } catch (backendErr: any) {
         console.warn('Backend YOLO processing error:', backendErr);
@@ -497,7 +497,7 @@ export const CamViewport: React.FC = () => {
                   <span className="font-bold">{isProcessing ? 'ANALYZING...' : 'FRAME FROZEN'}</span>
                   {analysisResult && (
                     <span className="text-[10px] text-emerald-300 border-l border-white/20 pl-2">
-                      {analysisResult.detectorModel} · {analysisResult.numDetections} obj · {analysisResult.processingTimeMs}ms
+                      {analysisResult.detectorModel} · {analysisResult.numDetections} obj · {analysisResult.processingTimeMs}ms{analysisResult.lowLightApplied ? ' · CLAHE' : ''}
                     </span>
                   )}
                   <button

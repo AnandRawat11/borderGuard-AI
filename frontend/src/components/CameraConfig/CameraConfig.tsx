@@ -126,6 +126,7 @@ export const CameraConfig: React.FC = () => {
         rtspUrl: newRtspUrl.trim(),
         location: newLocation.trim() || 'Perimeter Sector — RTSP Ingest',
         priority: newPriority,
+        fps: probeResult?.measuredFps ? Math.round(probeResult.measuredFps) : undefined,
         online: true
       });
       setIsAddModalOpen(false);
