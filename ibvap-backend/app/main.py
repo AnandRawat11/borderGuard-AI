@@ -1205,15 +1205,33 @@ def test_camera_onboarding(
 ):
     """FR-1.4: Validates camera reachability and stream parameters before activation."""
     security.validate_site_access(user_payload, site_id)
+    try:
+        probe = video_stream.probe_rtsp_stream(body.rtsp_url or "", timeout_seconds=3.5)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+    if not probe.get("reachability"):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail={
+                "status": "failed",
+                "site_id": site_id,
+                "camera_id": body.id,
+                "reachability": False,
+                "ready_for_activation": False,
+                "error": probe.get("error") or "Camera stream unreachable",
+            },
+        )
+
     return {
         "status": "passed",
         "site_id": site_id,
         "camera_id": body.id,
         "reachability": True,
-        "detected_resolution": "1920x1080",
-        "measured_fps": 25.0,
-        "codec": "H.264",
-        "ready_for_activation": True
+        "detected_resolution": probe["detected_resolution"],
+        "measured_fps": probe["measured_fps"],
+        "codec": probe["codec"],
+        "ready_for_activation": True,
     }
 
 
@@ -1495,13 +1513,18 @@ def create_camera(
     if body.site_id:
         security.validate_site_access(user_payload, body.site_id)
 
+    try:
+        validated_rtsp_url = video_stream.validate_stream_source_url(body.rtsp_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
     existing = db.query(models.Camera).filter(models.Camera.id == body.id).first()
     if existing:
         existing.name = body.name
         existing.location = body.location
         existing.online = body.online
         existing.priority = body.priority
-        existing.rtsp_url = body.rtsp_url
+        existing.rtsp_url = validated_rtsp_url
         existing.scene = body.scene
         cam = existing
     else:
@@ -1517,7 +1540,7 @@ def create_camera(
             scene=body.scene or "fence",
             geo=body.geo or "",
             anchor=body.anchor.dict() if hasattr(body.anchor, "dict") else {"left": 44, "top": 46, "w": 9, "h": 26},
-            rtsp_url=body.rtsp_url,
+            rtsp_url=validated_rtsp_url,
             active_model_version="8.2.0",
             active_rule_version="1.0"
         )
@@ -1550,7 +1573,13 @@ def create_camera(
     if cam.online and cam.rtsp_url and cam.rtsp_url.strip():
         video_stream.get_or_create_worker(cam.id, cam.rtsp_url.strip())
 
-    write_audit(db, user_payload.get("sub"), "create_camera", site_id=cam.site_id, detail=f"Registered camera {cam.id} ({cam.name}) with RTSP {cam.rtsp_url}")
+    write_audit(
+        db,
+        user_payload.get("sub"),
+        "create_camera",
+        site_id=cam.site_id,
+        detail=f"Registered camera {cam.id} ({cam.name}) with RTSP {video_stream._mask_uri(cam.rtsp_url or '')}",
+    )
     return camera_to_out(cam)
 
 
@@ -1806,7 +1835,18 @@ def create_fence_rule(
     site_id = body.site_id or "site-alpha"
     security.validate_site_access(user_payload, site_id)
 
-    rule_id = body.id or f"rule-{body.camera_id}-{db.query(models.FenceRule).count() + 1:02d}"
+    allowed_types = {"tripwire", "polygon_zone", "loiter_zone"}
+    if body.rule_type not in allowed_types:
+        raise HTTPException(status_code=422, detail=f"rule_type must be one of {sorted(allowed_types)}")
+
+    min_pts = 2 if body.rule_type == "tripwire" else 3
+    if not body.coordinates or len(body.coordinates) < min_pts:
+        raise HTTPException(status_code=422, detail=f"{body.rule_type} requires at least {min_pts} coordinate points.")
+    for pt in body.coordinates:
+        if len(pt) < 2 or not (0.0 <= float(pt[0]) <= 100.0 and 0.0 <= float(pt[1]) <= 100.0):
+            raise HTTPException(status_code=422, detail="Coordinates must be [x, y] pairs within 0..100 percentage space.")
+
+    rule_id = body.id or f"rule-{body.camera_id}-{secrets.token_hex(4)}"
     rule = models.FenceRule(
         id=rule_id,
         site_id=site_id,
@@ -1825,6 +1865,24 @@ def create_fence_rule(
     db.commit()
     db.refresh(rule)
     write_audit(db, user_payload.get("sub"), "create_fence_rule", site_id=site_id, detail=f"Created {rule.id} on {rule.camera_id}")
+    return fence_rule_to_out(rule)
+
+
+@app.patch("/fence-rules/{rule_id}/toggle", response_model=schemas.FenceRuleOut)
+def toggle_fence_rule(
+    rule_id: str,
+    db: Session = Depends(get_db),
+    user_payload: Dict[str, Any] = Depends(security.require_role("supervisor"))
+):
+    rule = db.query(models.FenceRule).filter(models.FenceRule.id == rule_id).first()
+    if not rule:
+        raise HTTPException(status_code=404, detail="Fence rule not found")
+
+    security.validate_site_access(user_payload, rule.site_id)
+    rule.enabled = not bool(rule.enabled)
+    db.commit()
+    db.refresh(rule)
+    write_audit(db, user_payload.get("sub"), "toggle_fence_rule", site_id=rule.site_id, detail=f"{rule_id} -> enabled={rule.enabled}")
     return fence_rule_to_out(rule)
 
 
@@ -2581,23 +2639,6 @@ def verify_ledger(
     return ledger.verify_chain(db)
 
 
-@app.post("/ledger/tamper-demo/{alert_id}")
-def tamper_demo(
-    alert_id: str,
-    db: Session = Depends(get_db),
-    user_payload: Dict[str, Any] = Depends(security.require_role("admin"))
-):
-    alert = db.query(models.Alert).filter(models.Alert.id == alert_id).first()
-    if not alert:
-        raise HTTPException(status_code=404, detail="Alert not found")
-    tamper_suffix = "".join(random.choices(string.ascii_uppercase, k=4))
-    current = security.decrypt_field(alert.detail_enc) if alert.detail_enc else "Event Detail"
-    alert.detail_enc = security.encrypt_field(current + f" [TAMPERED-{tamper_suffix}]")
-    db.commit()
-    write_audit(db, user_payload.get("sub"), "TAMPER_DEMO", site_id=alert.site_id, detail=f"Directly edited {alert_id} bypassing ledger")
-    return {"status": "tampered", "alert_id": alert_id}
-
-
 # ---------------------------------------------------------------------------
 # Audit Log & C2 Staging (FR-5, FR-7, FR-9)
 # ---------------------------------------------------------------------------
@@ -3074,6 +3115,11 @@ def upsert_agent37_settings(
         raise HTTPException(status_code=422, detail="api_key appears too short to be valid")
 
     provider = _detect_provider(api_key, base_url)
+    if provider == "demo" and security.ENV == "production":
+        raise HTTPException(
+            status_code=400,
+            detail="Demo AI keys are disabled in production. Configure a real Agent37, Gemini, or OpenAI API key.",
+        )
 
     # Validation probe
     try:

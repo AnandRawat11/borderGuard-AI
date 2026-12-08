@@ -15,6 +15,8 @@ import secrets
 import json
 import urllib.request
 import urllib.error
+import ipaddress
+from urllib.parse import urlparse
 from datetime import datetime, timezone
 import asyncio
 from collections import OrderedDict
@@ -86,6 +88,31 @@ def _env_int(name: str, default: int, minimum: int, maximum: int) -> int:
 C2_SECRET_KEY = os.getenv("IBVAP_C2_SECRET", "ibvap-tactical-c2-shared-key")
 _DEFAULT_PORT = os.getenv("PORT", "8000")
 C2_WEBHOOK_URL = os.getenv("IBVAP_C2_URL", f"http://127.0.0.1:{_DEFAULT_PORT}/api/c2/mock-webhook")
+
+
+def validate_c2_webhook_url(url: str) -> str:
+    """Validate that the outbound C2 webhook URL uses HTTP(S) and never targets link-local/metadata IPs."""
+    cleaned = (url or "").strip()
+    parsed = urlparse(cleaned)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        raise ValueError(f"Unsupported C2 webhook scheme '{scheme}'; must be http or https.")
+    hostname = (parsed.hostname or "").strip().lower()
+    if not hostname:
+        raise ValueError("C2 webhook URL must specify a hostname.")
+    if hostname in {"metadata.google.internal", "metadata.goog", "instance-data"}:
+        raise ValueError("C2 webhook URL cannot target cloud metadata hosts.")
+    try:
+        ip_obj = ipaddress.ip_address(hostname)
+    except ValueError:
+        ip_obj = None
+    if ip_obj is not None:
+        if ip_obj.is_link_local or ip_obj.is_unspecified or ip_obj.is_multicast:
+            raise ValueError("C2 webhook URL cannot target link-local, multicast, or unspecified IPs.")
+        block_private = os.getenv("IBVAP_BLOCK_PRIVATE_C2", "false").strip().lower() in ("1", "true", "yes", "on")
+        if block_private and not ip_obj.is_loopback and (ip_obj.is_private or ip_obj.is_reserved):
+            raise ValueError("Private IP C2 targets are disabled by IBVAP_BLOCK_PRIVATE_C2.")
+    return cleaned
 
 # Cooldown tracking: (camera_id, rule_id, track_id) -> timestamp
 _cooldown_tracker: Dict[Tuple[str, str, str], float] = {}
@@ -419,18 +446,37 @@ def dispatch_to_c2_sync(alert_id: str, payload_dict: Dict, max_retries: int = 2)
         "X-IBVAP-Site-ID": site_id
     }
 
+    try:
+        target_c2_url = validate_c2_webhook_url(C2_WEBHOOK_URL)
+    except ValueError as err:
+        logger.error(f"[C2 SSRF GUARD] Blocked dispatch for alert {alert_id}: {err}")
+        rejected = {
+            "alert_id": alert_id,
+            "site_id": site_id,
+            "status": "rejected",
+            "idempotency_key": idempotency_key,
+            "error": str(err),
+            "timestamp": datetime.utcnow().isoformat(),
+        }
+        c2_delivery_log.append(rejected)
+        return rejected
+
     req = urllib.request.Request(
-        C2_WEBHOOK_URL,
+        target_c2_url,
         data=payload_json.encode("utf-8"),
         headers=headers,
         method="POST"
     )
+    parsed_c2 = urlparse(target_c2_url)
+    is_loopback = (parsed_c2.hostname or "").lower() in ("127.0.0.1", "localhost", "::1")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({})) if is_loopback else None
 
     attempt = 0
     while attempt <= max_retries:
         attempt += 1
         try:
-            with urllib.request.urlopen(req, timeout=3.0) as resp:
+            resp_ctx = opener.open(req, timeout=3.0) if opener else urllib.request.urlopen(req, timeout=3.0)
+            with resp_ctx as resp:
                 status_code = resp.status
                 body = resp.read().decode("utf-8")
                 record = {

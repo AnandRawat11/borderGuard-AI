@@ -11,6 +11,8 @@ import numpy as np
 import threading
 import os
 import logging
+import ipaddress
+from urllib.parse import urlparse
 from typing import Dict, List, Optional, Tuple, Any
 
 from .tracker import ObjectTracker, Track
@@ -47,6 +49,128 @@ def _sanitize_error_message(message: str, source_uri: str = "") -> str:
     if source_uri and source_uri in sanitized:
         sanitized = sanitized.replace(source_uri, _mask_uri(source_uri))
     return sanitized
+
+
+ALLOWED_STREAM_SCHEMES = {"rtsp", "rtsps", "http", "https"}
+_METADATA_HOSTNAMES = {"metadata.google.internal", "metadata.goog", "instance-data"}
+
+
+def validate_stream_source_url(raw_url: Optional[str], *, require_non_empty: bool = False) -> str:
+    """
+    Validate a camera stream URL against allowed schemes and SSRF metadata/reserved targets.
+    Empty string is permitted for webcam/fixture cameras unless ``require_non_empty=True``.
+    """
+    cleaned = (raw_url or "").strip()
+    if not cleaned:
+        if require_non_empty:
+            raise ValueError("Stream URL is required for RTSP onboarding probe.")
+        return ""
+
+    parsed = urlparse(cleaned)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ALLOWED_STREAM_SCHEMES:
+        raise ValueError(f"Unsupported stream URI scheme '{scheme or 'none'}'; allowed: rtsp, rtsps, http, https.")
+
+    hostname = (parsed.hostname or "").strip().lower()
+    if not hostname:
+        raise ValueError("Stream URI must include a valid hostname or IP address.")
+
+    if hostname in _METADATA_HOSTNAMES:
+        raise ValueError("Metadata service hostnames are blocked for stream URLs.")
+
+    block_private = os.getenv("IBVAP_BLOCK_PRIVATE_RTSP", "false").strip().lower() in ("1", "true", "yes", "on")
+    allowed_private = {
+        h.strip().lower()
+        for h in os.getenv("IBVAP_ALLOWED_RTSP_HOSTS", "").split(",")
+        if h.strip()
+    }
+
+    try:
+        ip_obj = ipaddress.ip_address(hostname)
+    except ValueError:
+        ip_obj = None
+
+    if ip_obj is not None:
+        if ip_obj.is_link_local or ip_obj.is_unspecified or ip_obj.is_multicast:
+            raise ValueError("Link-local, multicast, and unspecified IP targets are blocked for stream URLs.")
+        if block_private and hostname not in allowed_private and (ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_reserved):
+            raise ValueError("Private/loopback IP stream targets are disabled by IBVAP_BLOCK_PRIVATE_RTSP.")
+
+    return cleaned
+
+
+def _decode_fourcc(fourcc_val: float) -> str:
+    try:
+        code_int = int(fourcc_val)
+        if code_int <= 0:
+            return "unknown"
+        chars = [chr((code_int >> (8 * i)) & 0xFF) for i in range(4)]
+        decoded = "".join(c if 32 <= ord(c) < 127 else "" for c in chars).strip()
+        return decoded or "unknown"
+    except Exception:
+        return "unknown"
+
+
+def probe_rtsp_stream(source_url: str, timeout_seconds: float = 3.5) -> Dict[str, Any]:
+    """
+    Open a bounded OpenCV VideoCapture session to verify camera stream reachability,
+    read at least one frame, and report real resolution, FPS, and codec metadata.
+    """
+    validated_url = validate_stream_source_url(source_url, require_non_empty=True)
+    masked = _mask_uri(validated_url)
+    result: Dict[str, Any] = {
+        "reachability": False,
+        "detected_resolution": None,
+        "measured_fps": None,
+        "codec": None,
+        "ready_for_activation": False,
+        "source_uri": masked,
+        "error": None,
+    }
+
+    def _run_probe():
+        cap = None
+        try:
+            backend = cv2.CAP_FFMPEG if validated_url.lower().startswith(("rtsp://", "rtsps://")) else cv2.CAP_ANY
+            cap = cv2.VideoCapture(validated_url, backend)
+            if not cap or not cap.isOpened():
+                result["error"] = f"Unable to open stream endpoint {masked}"
+                return
+            t_start = time.time()
+            ret, frame = cap.read()
+            if not ret or frame is None:
+                result["error"] = f"Stream opened but no readable video frame received from {masked}"
+                return
+            elapsed = max(0.001, time.time() - t_start)
+            h, w = frame.shape[:2]
+            raw_fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+            measured_fps = round(raw_fps, 2) if 0.5 <= raw_fps <= 240.0 else round(min(30.0, 1.0 / elapsed), 2)
+            codec = _decode_fourcc(cap.get(cv2.CAP_PROP_FOURCC))
+            result.update({
+                "reachability": True,
+                "detected_resolution": f"{int(w)}x{int(h)}",
+                "measured_fps": measured_fps,
+                "codec": codec,
+                "ready_for_activation": True,
+                "error": None,
+            })
+        except Exception as exc:
+            result["error"] = _sanitize_error_message(str(exc), validated_url)
+        finally:
+            if cap is not None:
+                try:
+                    cap.release()
+                except Exception:
+                    pass
+
+    worker = threading.Thread(target=_run_probe, daemon=True)
+    worker.start()
+    worker.join(timeout=max(0.5, float(timeout_seconds)))
+    if worker.is_alive():
+        result["error"] = f"Timed out after {timeout_seconds:.1f}s probing {masked}"
+        result["reachability"] = False
+        result["ready_for_activation"] = False
+    return result
 
 
 def _detections_to_tracker_input(
@@ -429,6 +553,12 @@ class VideoCaptureWorker:
                                             track_id=trk.track_id,
                                             frame_bytes=self.last_frame_bytes
                                         )
+                        except Exception as db_err:
+                            logger.warning(f"[WORKER DB WARNING] Non-blocking DB/rule error on {self.cam_id}: {db_err}")
+                            try:
+                                db.rollback()
+                            except Exception:
+                                pass
                         finally:
                             db.close()
 

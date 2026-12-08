@@ -95,3 +95,11 @@ SECONDARY_CLASSIFIER_MODEL_PATH: Optional[str] = os.getenv("IBVAP_SECONDARY_CLAS
 SECONDARY_CLASSIFIER_UNCERTAINTY_THRESHOLD: float = _get_env_float(
     "IBVAP_SECONDARY_CLASSIFIER_UNCERTAINTY_THRESHOLD", 0.50, min_val=0.10, max_val=0.95
 )
+
+
+# ==============================================================================
+# FEATURE 5: Optional Low-Light Preprocessing Settings
+# ==============================================================================
+LOW_LIGHT_ENHANCE_ENABLED: bool = _get_env_bool("IBVAP_ENABLE_LOW_LIGHT_PREPROCESS", False)
+LOW_LIGHT_LUMA_THRESHOLD: float = _get_env_float("IBVAP_LOW_LIGHT_LUMA_THRESHOLD", 65.0, min_val=5.0, max_val=200.0)
+LOW_LIGHT_CLAHE_CLIP: float = _get_env_float("IBVAP_LOW_LIGHT_CLAHE_CLIP", 2.0, min_val=0.5, max_val=8.0)

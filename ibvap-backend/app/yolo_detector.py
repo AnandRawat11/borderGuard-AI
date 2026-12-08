@@ -8,15 +8,28 @@ float16 output [1, 25200, 85], 80 COCO classes).
 import cv2
 import numpy as np
 import os
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional, Tuple
 
 try:
-    from .analytics_config import WEAPON_POTENTIAL_THRESHOLD
+    from .analytics_config import (
+        WEAPON_POTENTIAL_THRESHOLD,
+        LOW_LIGHT_ENHANCE_ENABLED,
+        LOW_LIGHT_LUMA_THRESHOLD,
+        LOW_LIGHT_CLAHE_CLIP,
+    )
 except ImportError:
     try:
-        from analytics_config import WEAPON_POTENTIAL_THRESHOLD
+        from analytics_config import (
+            WEAPON_POTENTIAL_THRESHOLD,
+            LOW_LIGHT_ENHANCE_ENABLED,
+            LOW_LIGHT_LUMA_THRESHOLD,
+            LOW_LIGHT_CLAHE_CLIP,
+        )
     except ImportError:
         WEAPON_POTENTIAL_THRESHOLD = 0.35
+        LOW_LIGHT_ENHANCE_ENABLED = False
+        LOW_LIGHT_LUMA_THRESHOLD = 65.0
+        LOW_LIGHT_CLAHE_CLIP = 2.0
 
 CLASSES = [
     "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck",
@@ -59,6 +72,36 @@ def classify_person_attire(crop: np.ndarray) -> Dict[str, Any]:
     }
 
 
+def preprocess_low_light_frame(
+    frame: np.ndarray,
+    *,
+    force: bool = False,
+    luma_threshold: Optional[float] = None,
+    clip_limit: Optional[float] = None,
+) -> Tuple[np.ndarray, bool]:
+    """
+    Apply adaptive LAB-space CLAHE contrast enhancement when mean frame luminance
+    falls below ``luma_threshold`` (or unconditionally when ``force=True``).
+    Returns ``(processed_frame, applied)``.
+    """
+    if frame is None or frame.size == 0:
+        return frame, False
+    thresh = LOW_LIGHT_LUMA_THRESHOLD if luma_threshold is None else float(luma_threshold)
+    clip = LOW_LIGHT_CLAHE_CLIP if clip_limit is None else float(clip_limit)
+
+    lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)
+    l_chan, a_chan, b_chan = cv2.split(lab)
+    mean_luma = float(np.mean(l_chan))
+    if not force and mean_luma >= thresh:
+        return frame, False
+
+    clahe = cv2.createCLAHE(clipLimit=max(0.5, clip), tileGridSize=(8, 8))
+    l_enhanced = clahe.apply(l_chan)
+    merged = cv2.merge((l_enhanced, a_chan, b_chan))
+    enhanced_bgr = cv2.cvtColor(merged, cv2.COLOR_LAB2BGR)
+    return enhanced_bgr, True
+
+
 class YOLODetector:
     def __init__(self, model_path: str = None, conf_thresh: float = 0.35, nms_thresh: float = 0.45):
         self.conf_thresh = conf_thresh
@@ -85,8 +128,9 @@ class YOLODetector:
                 opts = ort.SessionOptions()
                 opts.log_severity_level = 3
                 opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-                # Keep CPU threading bounded (optimal for Apple Silicon / MacBook Air M2)
-                opts.intra_op_num_threads = int(os.getenv("IBVAP_ORT_THREADS", "2"))
+                # Keep CPU threading bounded while unlocking >=10 FPS single-stream CPU inference
+                default_threads = str(min(4, max(2, os.cpu_count() or 2)))
+                opts.intra_op_num_threads = int(os.getenv("IBVAP_ORT_THREADS", default_threads))
                 opts.inter_op_num_threads = 1
                 self.session = ort.InferenceSession(
                     model_path,
@@ -101,7 +145,7 @@ class YOLODetector:
                 except Exception as ex:
                     print(f"[YOLO] Could not load model from {model_path}: {ex}")
 
-    def detect(self, frame: np.ndarray) -> List[Dict[str, Any]]:
+    def detect(self, frame: np.ndarray, low_light_enhance: Optional[bool] = None) -> List[Dict[str, Any]]:
         """
         Detect objects in a BGR frame using neural ONNX inference.
         Returns list of detections with:
@@ -120,6 +164,9 @@ class YOLODetector:
 
         # Input pre-processing (640x640)
         resized = cv2.resize(frame, (640, 640))
+        enhance_flag = LOW_LIGHT_ENHANCE_ENABLED if low_light_enhance is None else bool(low_light_enhance)
+        if enhance_flag:
+            resized, _ = preprocess_low_light_frame(resized, force=False)
         blob = cv2.dnn.blobFromImage(resized, 1 / 255.0, (640, 640), swapRB=True, crop=False)
 
         if self.session is not None:
