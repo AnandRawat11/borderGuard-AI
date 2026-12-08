@@ -109,16 +109,21 @@ class YOLODetector:
         self.session = None
         self.net = None
         self.is_loaded = False
+        self.last_low_light_applied = False
 
         if not model_path:
-            candidate_paths = [
-                os.path.join(os.path.dirname(__file__), "..", "yolo_weights.onnx"),
-                os.path.join(os.path.dirname(__file__), "yolo_weights.onnx"),
-            ]
-            for p in candidate_paths:
-                if os.path.exists(p):
-                    model_path = p
-                    break
+            env_model_path = (os.getenv("IBVAP_DETECTOR_MODEL_PATH") or "").strip()
+            if env_model_path:
+                model_path = env_model_path
+            else:
+                candidate_paths = [
+                    os.path.join(os.path.dirname(__file__), "..", "yolo_weights.onnx"),
+                    os.path.join(os.path.dirname(__file__), "yolo_weights.onnx"),
+                ]
+                for p in candidate_paths:
+                    if os.path.exists(p):
+                        model_path = p
+                        break
 
         self.model_path = model_path
 
@@ -165,8 +170,9 @@ class YOLODetector:
         # Input pre-processing (640x640)
         resized = cv2.resize(frame, (640, 640))
         enhance_flag = LOW_LIGHT_ENHANCE_ENABLED if low_light_enhance is None else bool(low_light_enhance)
+        self.last_low_light_applied = False
         if enhance_flag:
-            resized, _ = preprocess_low_light_frame(resized, force=False)
+            resized, self.last_low_light_applied = preprocess_low_light_frame(resized, force=False)
         blob = cv2.dnn.blobFromImage(resized, 1 / 255.0, (640, 640), swapRB=True, crop=False)
 
         if self.session is not None:

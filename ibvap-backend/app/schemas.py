@@ -827,6 +827,7 @@ class SingleFrameAnalysisOut(CamelModel):
     detector_available: bool = True
     detector_error: Optional[str] = None
     detector_model: str = "YOLOv8s-Security-v8.2.0"
+    low_light_applied: bool = False
 
 
 class FrameStepOut(CamelModel):

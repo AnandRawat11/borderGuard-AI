@@ -131,8 +131,7 @@ def probe_rtsp_stream(source_url: str, timeout_seconds: float = 3.5) -> Dict[str
     def _run_probe():
         cap = None
         try:
-            backend = cv2.CAP_FFMPEG if validated_url.lower().startswith(("rtsp://", "rtsps://")) else cv2.CAP_ANY
-            cap = cv2.VideoCapture(validated_url, backend)
+            cap = cv2.VideoCapture(validated_url, cv2.CAP_FFMPEG)
             if not cap or not cap.isOpened():
                 result["error"] = f"Unable to open stream endpoint {masked}"
                 return
@@ -279,6 +278,7 @@ class VideoCaptureWorker:
         self.last_error: Optional[str] = None
         self.last_detector_error: Optional[str] = None
         self.processed_frames = 0
+        self.night_mode = False
         self.inference_stride = max(1, int(os.getenv("IBVAP_INFERENCE_STRIDE", "2")))
         
         self._capture_thread: Optional[threading.Thread] = None
@@ -486,7 +486,10 @@ class VideoCaptureWorker:
 
                     if self.detector.is_loaded:
                         try:
-                            detections = self.detector.detect(frame)
+                            detections = self.detector.detect(
+                                frame,
+                                low_light_enhance=True if self.night_mode else None,
+                            )
                             self.last_detector_error = None
                             if self.last_error and self.last_error.startswith("Detector "):
                                 self.last_error = None
@@ -544,6 +547,7 @@ class VideoCaptureWorker:
                             from .rule_engine import evaluate_weapon_threat_sync
                             camera = db.query(Camera).filter(Camera.id == self.cam_id).first()
                             if camera:
+                                self.night_mode = bool(getattr(camera, "night", False))
                                 for trk in active_tracks:
                                     evaluate_track_against_rules_sync(db, camera, trk, self.last_frame_bytes)
                                     if trk.class_name in ("knife", "scissors", "baseball bat", "weapon"):
@@ -931,7 +935,8 @@ def process_single_frame(
     cam_id: str,
     frame_bytes: bytes,
     db: Any,
-    camera: Optional[Any] = None
+    camera: Optional[Any] = None,
+    low_light: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """
     Synchronously ingest and process a single camera frame at a time.
@@ -952,6 +957,8 @@ def process_single_frame(
 
     # Health and Tamper check (Review Section 3.1)
     is_night_scene = getattr(camera, "night", False) if camera else False
+    enhance_opt: Optional[bool] = low_light if low_light is not None else (True if is_night_scene else None)
+    low_light_applied = False
     tamper_info = check_camera_health_and_tampering(frame, is_night=is_night_scene)
     if tamper_info and db and camera:
         try:
@@ -962,7 +969,8 @@ def process_single_frame(
 
     if detector.is_loaded:
         try:
-            detections = detector.detect(frame)
+            detections = detector.detect(frame, low_light_enhance=enhance_opt)
+            low_light_applied = bool(getattr(detector, "last_low_light_applied", False))
         except Exception as det_err:
             detector_available = False
             detector_error = str(det_err)
@@ -1073,6 +1081,7 @@ def process_single_frame(
         "detector_available": detector_available,
         "detector_error": detector_error,
         "detector_model": "YOLOv8s-Security-v8.2.0" if detector_available else "unavailable",
+        "low_light_applied": low_light_applied,
         "tamper_status": tamper_info
     }
 

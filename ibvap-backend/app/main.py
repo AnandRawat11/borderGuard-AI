@@ -1732,6 +1732,7 @@ def step_camera_frame(
 async def process_camera_frame(
     cam_id: str,
     file: Optional[UploadFile] = File(default=None),
+    low_light: Optional[bool] = Query(default=None),
     db: Session = Depends(get_db),
     user_payload: Dict[str, Any] = Depends(security.require_role("operator", allow_guest_operator=True))
 ):
@@ -1755,7 +1756,7 @@ async def process_camera_frame(
         raise HTTPException(status_code=400, detail="No frame bytes provided or available")
 
     try:
-        result = video_stream.process_single_frame(cam_id, frame_bytes, db, cam)
+        result = video_stream.process_single_frame(cam_id, frame_bytes, db, cam, low_light=low_light)
     except Exception as ex:
         raise HTTPException(status_code=422, detail="Frame processing failed") from ex
 
@@ -2802,10 +2803,33 @@ def _detect_provider(api_key: str, custom_url: Optional[str] = None) -> str:
     return "agent37" if not custom_url else "custom"
 
 
+_GEMINI_EXCLUDED_TOKENS = (
+    "tts",
+    "image",
+    "imagen",
+    "veo",
+    "audio",
+    "embedding",
+    "aqa",
+    "robotics",
+    "computer-use",
+    "deep-research",
+    "-live",
+)
+
+
+def _is_gemini_text_model(model_name: str) -> bool:
+    """Return True if a Gemini API model ID supports standard text generateContent."""
+    m = (model_name or "").lower().strip()
+    if not m or not m.startswith("gemini"):
+        return False
+    return not any(tok in m for tok in _GEMINI_EXCLUDED_TOKENS)
+
+
 def _discover_gemini_candidates(api_key: str, requested_model: Optional[str] = None) -> List[Tuple[str, str]]:
     """
-    Discover available Gemini models for this API key via ModelService.ListModels across v1 and v1beta.
-    Returns list of (api_version, model_name) tuples to try in priority order.
+    Discover available text-capable Gemini models for this API key via ModelService.ListModels
+    across v1beta and v1. Returns list of (api_version, model_name) tuples in priority order.
     """
     pref = requested_model or os.environ.get("AGENT37_MODEL")
     if pref:
@@ -2821,17 +2845,25 @@ def _discover_gemini_candidates(api_key: str, requested_model: Optional[str] = N
                 data = _json.loads(resp.read().decode("utf-8"))
                 for m in data.get("models", []):
                     m_name = m.get("name", "").replace("models/", "").strip()
+                    if not _is_gemini_text_model(m_name):
+                        continue
                     methods = m.get("supportedGenerationMethods", []) or m.get("supported_actions", [])
                     if methods and "generateContent" not in methods:
                         continue
-                    if m_name and (ver, m_name) not in discovered:
+                    if (ver, m_name) not in discovered:
                         discovered.append((ver, m_name))
         except Exception:
             pass
 
     preferred_models = [
-        "gemini-1.5-flash",
+        "gemini-2.5-flash",
+        "gemini-flash-latest",
+        "gemini-2.5-flash-lite",
         "gemini-2.0-flash",
+        "gemini-2.0-flash-lite",
+        "gemini-2.5-pro",
+        "gemini-pro-latest",
+        "gemini-1.5-flash",
         "gemini-1.5-flash-latest",
         "gemini-1.5-pro",
         "gemini-1.5-pro-latest",
@@ -2849,16 +2881,18 @@ def _discover_gemini_candidates(api_key: str, requested_model: Optional[str] = N
     if sorted_candidates:
         return sorted_candidates
 
-    # Comprehensive fallback matrix across both v1 and v1beta (v1 gemini-1.5-flash is universal GA)
+    # Comprehensive fallback matrix across both v1beta and v1
     return [
-        ("v1", "gemini-1.5-flash"),
+        ("v1beta", "gemini-2.5-flash"),
+        ("v1beta", "gemini-flash-latest"),
+        ("v1beta", "gemini-2.5-flash-lite"),
         ("v1beta", "gemini-2.0-flash"),
+        ("v1", "gemini-2.0-flash"),
+        ("v1", "gemini-1.5-flash"),
         ("v1beta", "gemini-1.5-flash"),
+        ("v1beta", "gemini-2.5-pro"),
         ("v1", "gemini-1.5-pro"),
         ("v1beta", "gemini-1.5-pro"),
-        ("v1beta", "gemini-2.0-flash-exp"),
-        ("v1", "gemini-2.0-flash"),
-        ("v1beta", "gemini-1.5-flash-8b"),
     ]
 
 
@@ -3022,8 +3056,11 @@ def _call_agent37(
 
         body = _json.dumps(payload).encode("utf-8")
         last_error_detail = None
+        overloaded_models = set()
 
         for api_ver, active_model in candidates_to_try:
+            if active_model in overloaded_models:
+                continue
             endpoint = f"https://generativelanguage.googleapis.com/{api_ver}/models/{active_model}:generateContent?key={api_key}"
             req = urllib.request.Request(
                 endpoint,
@@ -3042,7 +3079,12 @@ def _call_agent37(
             except urllib.error.HTTPError as exc:
                 detail = exc.read().decode("utf-8", errors="replace")
                 last_error_detail = detail
-                if exc.code == 404:
+                if exc.code in (401, 403) or (exc.code == 400 and "API_KEY_INVALID" in detail):
+                    raise HTTPException(status_code=502, detail=f"Gemini API error {exc.code}: {detail[:400]}")
+                if exc.code in (429, 500, 502, 503, 504):
+                    overloaded_models.add(active_model)
+                    continue
+                if exc.code in (400, 404):
                     continue
                 raise HTTPException(status_code=502, detail=f"Gemini API error {exc.code}: {detail[:400]}")
             except HTTPException:
@@ -3164,6 +3206,220 @@ def delete_agent37_settings(
     return {"status": "deleted", "configured": False}
 
 
+def _coerce_str_list(items: Any) -> List[str]:
+    """Normalize LLM list items into readable strings so UI rendering never receives raw dicts."""
+    if not isinstance(items, list):
+        return []
+    out: List[str] = []
+    for item in items:
+        if isinstance(item, str):
+            text = item.strip()
+            if text:
+                out.append(text)
+        elif isinstance(item, dict):
+            name = item.get("cam_name") or item.get("camera") or item.get("name") or item.get("label") or item.get("id")
+            count = item.get("count")
+            detail = item.get("detail") or item.get("description") or item.get("event")
+            if name and count is not None:
+                out.append(f"{name} ({count} alerts)")
+            elif name and detail:
+                out.append(f"{name}: {detail}")
+            elif name:
+                out.append(str(name))
+            else:
+                out.append(_json.dumps(item))
+        elif item is not None:
+            out.append(str(item))
+    return out
+
+
+def _build_local_investigation(
+    alert: models.Alert,
+    correlated: List[models.Alert],
+    alert_detail: str,
+) -> Dict[str, Any]:
+    """Build a deterministic, factual incident investigation directly from database telemetry."""
+    ts_primary = alert.ts or datetime.utcnow()
+    sev_norm = (alert.sev or "low").lower()
+    type_norm = (alert.type or "intrusion").lower()
+
+    if type_norm == "weapon":
+        threat_level = "CRITICAL"
+    elif sev_norm in ("high", "critical") or len(correlated) >= 3:
+        threat_level = "HIGH"
+    elif sev_norm == "medium" or len(correlated) >= 1:
+        threat_level = "MEDIUM"
+    else:
+        threat_level = "LOW"
+
+    events = [alert, *correlated]
+    events.sort(key=lambda a: a.ts or ts_primary)
+    timeline = []
+    same_track_count = 0
+    for ev in events:
+        ev_ts = (ev.ts or ts_primary).strftime("%Y-%m-%d %H:%M:%S UTC")
+        ev_detail = security.decrypt_field(ev.detail_enc) if ev.detail_enc else (ev.type or "event")
+        prefix = "[PRIMARY] " if ev.id == alert.id else "[CORRELATED] "
+        if alert.track_id and ev.track_id == alert.track_id and ev.id != alert.id:
+            same_track_count += 1
+        timeline.append({
+            "time": ev_ts,
+            "event": f"{prefix}{ev.type.upper()} ({ev.sev.upper()}, {ev.confidence}%) · {ev_detail}",
+        })
+
+    state_label = (alert.state or "open").lower()
+    summary = (
+        f"{alert.type.upper()} alert detected on {alert.cam_name} ({alert.location or 'Perimeter Sector'}) "
+        f"with {alert.confidence}% confidence ({sev_norm.upper()} severity, status: {state_label}). "
+        f"{len(correlated)} correlated alert(s) were recorded on the same camera within ±30 minutes."
+    )
+
+    findings = [
+        f"Source camera: {alert.cam_name} ({alert.cam_id}) · Provenance: {alert.provenance or 'detector'}.",
+        f"Detection detail: {alert_detail or 'No extended frame note attached.'}",
+        f"Temporal correlation: {len(correlated)} additional alert(s) on {alert.cam_id} within ±30 minutes.",
+    ]
+    if alert.track_id:
+        findings.append(
+            f"Track identifier `{alert.track_id}` appears in {same_track_count + 1} event(s) in this window."
+        )
+    if alert.reviewed:
+        findings.append("Incident has already been marked reviewed in Evidence Vault.")
+
+    actions: List[str] = []
+    if state_label == "open":
+        actions.append("Inspect stored evidence snapshot in Evidence Vault and acknowledge or assign triage.")
+    if type_norm == "weapon":
+        actions.append("Escalate immediately to security supervisor and dispatch perimeter response team.")
+    elif type_norm == "intrusion":
+        actions.append("Verify perimeter fence rule crossing overlay and confirm sector clearance via camera feed.")
+    elif type_norm == "watchlist":
+        actions.append("Cross-check matched subject crop against Watchlist References before escalation.")
+    elif type_norm == "anpr":
+        actions.append("Verify detected vehicle plate entry against authorized vehicle manifest.")
+    else:
+        actions.append("Monitor live sector feed for recurring movement and update alert disposition.")
+
+    if len(correlated) >= 2:
+        actions.append("Review adjacent ±30 minute correlated events for multi-crossing or loitering behavior.")
+
+    return {
+        "summary": summary,
+        "threat_level": threat_level,
+        "timeline": timeline,
+        "key_findings": findings,
+        "recommended_actions": actions,
+        "confidence": max(0, min(100, int(alert.confidence or 0))),
+        "notes": (
+            "Generated by IBVAP Local Tactical Analytics from stored alert telemetry. "
+            "Configure an external Agent37, Gemini, or OpenAI key in Dashboard Config for LLM synthesis."
+        ),
+    }
+
+
+def _build_local_briefing(
+    hours_back: int,
+    alerts_q: List[models.Alert],
+    type_counts: Dict[str, int],
+    sev_counts: Dict[str, int],
+    hotspot_list: List[Dict[str, Any]],
+    top_incidents: List[models.Alert],
+    online_cams: int,
+    total_cams: int,
+) -> Dict[str, Any]:
+    """Build a deterministic surveillance briefing directly from alert & camera telemetry."""
+    total = len(alerts_q)
+    open_count = sum(1 for a in alerts_q if (a.state or "open").lower() == "open")
+    high_count = sev_counts.get("high", 0) + sev_counts.get("critical", 0)
+    weapon_count = type_counts.get("weapon", 0)
+
+    if weapon_count >= 2 or high_count >= 8:
+        threat_overview = "CRITICAL"
+    elif weapon_count > 0 or high_count >= 2:
+        threat_overview = "HIGH"
+    elif high_count >= 1 or open_count >= 3 or total >= 10:
+        threat_overview = "ELEVATED"
+    else:
+        threat_overview = "QUIET"
+
+    top_type = max(type_counts.items(), key=lambda kv: kv[1])[0] if type_counts else "none"
+    top_cam_summary = (
+        f"{hotspot_list[0]['cam_name']} ({hotspot_list[0]['count']} alerts)"
+        if hotspot_list else "none"
+    )
+    executive_summary = (
+        f"Recorded {total} alert(s) over the last {hours_back} hour(s) across "
+        f"{online_cams}/{total_cams} online cameras ({open_count} currently open, {high_count} high/critical). "
+        f"Primary alert category was {top_type}, with highest concentration on {top_cam_summary}."
+    )
+
+    hotspot_cameras = [
+        f"{h['cam_name']} ({h['count']} alert{'s' if h['count'] != 1 else ''})"
+        for h in hotspot_list
+    ]
+
+    incident_pool = top_incidents if top_incidents else alerts_q[:3]
+    key_incidents = []
+    for inc in incident_pool:
+        detail = security.decrypt_field(inc.detail_enc) if inc.detail_enc else ""
+        ts_str = inc.ts.strftime("%H:%M UTC") if inc.ts else "unknown time"
+        key_incidents.append({
+            "id": inc.id,
+            "type": inc.type,
+            "camera": inc.cam_name,
+            "significance": f"[{inc.sev.upper()} @ {ts_str}] {detail or 'Perimeter alert recorded'}",
+        })
+
+    patterns: List[str] = []
+    if total > 0 and top_type != "none":
+        share_pct = round((type_counts[top_type] / total) * 100)
+        patterns.append(f"Dominant detection class: {top_type} accounted for {type_counts[top_type]}/{total} ({share_pct}%) alerts.")
+
+    hour_buckets: Dict[int, int] = {}
+    track_counts: Dict[str, int] = {}
+    for a in alerts_q:
+        if a.ts:
+            hour_buckets[a.ts.hour] = hour_buckets.get(a.ts.hour, 0) + 1
+        if a.track_id:
+            track_counts[a.track_id] = track_counts.get(a.track_id, 0) + 1
+
+    if hour_buckets:
+        peak_hr, peak_cnt = max(hour_buckets.items(), key=lambda kv: kv[1])
+        patterns.append(f"Peak activity window occurred around {peak_hr:02d}:00 UTC ({peak_cnt} event(s)).")
+
+    repeated_tracks = [t for t, c in track_counts.items() if c > 1]
+    if repeated_tracks:
+        patterns.append(f"{len(repeated_tracks)} tracked object ID(s) triggered multiple sequential alerts.")
+
+    if hotspot_list and total > 0:
+        top_share = round((hotspot_list[0]["count"] / total) * 100)
+        patterns.append(f"Hotspot sensor {hotspot_list[0]['cam_name']} generated {top_share}% of sector alerts.")
+
+    priorities: List[str] = []
+    if open_count > 0:
+        priorities.append(f"Triage {open_count} unclosed alert(s) in Alert Feed / Evidence Vault.")
+    if high_count > 0:
+        priorities.append(f"Review all {high_count} high/critical incident(s) and verify evidence snapshots.")
+    if hotspot_list:
+        priorities.append(f"Focus patrol verification on {hotspot_list[0]['cam_name']} sector.")
+    if online_cams < total_cams:
+        priorities.append(f"Check connectivity for {total_cams - online_cams} offline camera node(s).")
+    if not priorities:
+        priorities.append("Maintain standard perimeter monitoring schedule.")
+
+    return {
+        "executive_summary": executive_summary,
+        "threat_overview": threat_overview,
+        "hotspot_cameras": hotspot_cameras,
+        "alert_breakdown": type_counts,
+        "key_incidents": key_incidents,
+        "patterns_observed": patterns,
+        "recommended_priorities": priorities,
+        "confidence": 100,
+        "period": f"Last {hours_back}h",
+    }
+
+
 @app.post("/api/ai/investigate")
 def ai_investigate_alert(
     body: Dict[str, Any],
@@ -3181,8 +3437,6 @@ def ai_investigate_alert(
 
     cfg = _get_agent37_config(db)
     api_key = cfg.get("api_key")
-    if not api_key:
-        raise HTTPException(status_code=503, detail="Agent37 API key not configured. Contact your administrator.")
 
     # Fetch the primary alert
     alert = db.query(models.Alert).filter(models.Alert.id == alert_id).first()
@@ -3201,6 +3455,21 @@ def ai_investigate_alert(
     ).order_by(models.Alert.ts).limit(10).all()
 
     alert_detail = security.decrypt_field(alert.detail_enc) if alert.detail_enc else ""
+
+    if not api_key:
+        result = _build_local_investigation(alert, correlated, alert_detail)
+        write_audit(
+            db,
+            user_payload.get("sub", "supervisor"),
+            "ai_investigation",
+            detail=f"Investigated alert {alert_id} (local analytics)",
+        )
+        return {
+            "alert_id": alert_id,
+            "investigation": result,
+            "correlated_count": len(correlated),
+            "engine": "local",
+        }
 
     corr_summary = []
     for a in correlated:
@@ -3253,7 +3522,27 @@ def ai_investigate_alert(
         {"role": "user", "content": user_prompt},
     ]
 
-    raw = _call_agent37(api_key, messages, model=cfg.get("model"), custom_url_override=cfg.get("base_url"))
+    try:
+        raw = _call_agent37(api_key, messages, model=cfg.get("model"), custom_url_override=cfg.get("base_url"))
+        engine_name = _detect_provider(api_key, cfg.get("base_url"))
+    except HTTPException as exc:
+        err_msg = str(exc.detail or "")
+        if any(tok in err_msg for tok in ("401", "403", "API_KEY_INVALID", "invalid or unauthorized")):
+            raise
+        result = _build_local_investigation(alert, correlated, alert_detail)
+        write_audit(
+            db,
+            user_payload.get("sub", "supervisor"),
+            "ai_investigation",
+            detail=f"Investigated alert {alert_id} (local fallback after provider error)",
+        )
+        return {
+            "alert_id": alert_id,
+            "investigation": result,
+            "correlated_count": len(correlated),
+            "engine": "local-fallback",
+            "fallback_reason": err_msg[:220],
+        }
 
     # Try to parse JSON from the response; fall back to wrapping raw text
     try:
@@ -3264,6 +3553,8 @@ def ai_investigate_alert(
             if clean.endswith("```"):
                 clean = clean[:-3]
         result = _json.loads(clean)
+        result["key_findings"] = _coerce_str_list(result.get("key_findings"))
+        result["recommended_actions"] = _coerce_str_list(result.get("recommended_actions"))
     except Exception:
         result = {
             "summary": raw[:500],
@@ -3279,9 +3570,14 @@ def ai_investigate_alert(
         db,
         user_payload.get("sub", "supervisor"),
         "ai_investigation",
-        detail=f"Investigated alert {alert_id}",
+        detail=f"Investigated alert {alert_id} ({engine_name})",
     )
-    return {"alert_id": alert_id, "investigation": result, "correlated_count": len(corr_summary)}
+    return {
+        "alert_id": alert_id,
+        "investigation": result,
+        "correlated_count": len(corr_summary),
+        "engine": engine_name,
+    }
 
 
 @app.post("/api/ai/briefing")
@@ -3292,7 +3588,8 @@ def ai_surveillance_briefing(
 ):
     """
     AI Surveillance Briefing: aggregates all alerts for a requested time window
-    and calls Agent37 to produce a structured intelligence summary report.
+    and calls Agent37 (or local analytical fallback if no API key is configured)
+    to produce a structured intelligence summary report.
     """
     # Parse time window (ISO strings or hours integer)
     hours_back = int(body.get("hours_back", 24))
@@ -3302,25 +3599,33 @@ def ai_surveillance_briefing(
     # Fetch Agent37 / Gemini config
     cfg = _get_agent37_config(db)
     api_key = cfg.get("api_key")
-    if not api_key:
-        raise HTTPException(status_code=503, detail="Agent37 API key not configured. Contact your administrator.")
 
     alerts_q = db.query(models.Alert).filter(
         models.Alert.ts >= since
     ).order_by(models.Alert.ts.desc()).limit(200).all()
 
+    total_cams = db.query(models.Camera).count()
+    online_cams = db.query(models.Camera).filter(models.Camera.online == True).count()
+
     if not alerts_q:
+        engine_name = _detect_provider(api_key, cfg.get("base_url")) if api_key else "local"
         return {
             "period_hours": hours_back,
             "alert_count": 0,
+            "type_counts": {},
+            "sev_counts": {},
+            "engine": engine_name,
             "briefing": {
-                "executive_summary": f"No alerts recorded in the past {hours_back} hours.",
+                "executive_summary": (
+                    f"No alerts recorded in the past {hours_back} hour(s) across "
+                    f"{online_cams}/{total_cams} online camera(s)."
+                ),
                 "threat_overview": "QUIET",
                 "hotspot_cameras": [],
                 "alert_breakdown": {},
                 "key_incidents": [],
                 "patterns_observed": [],
-                "recommended_priorities": [],
+                "recommended_priorities": ["Maintain standard perimeter monitoring schedule."],
                 "confidence": 100,
                 "period": f"Last {hours_back}h",
             }
@@ -3342,7 +3647,33 @@ def ai_surveillance_briefing(
     hotspot_list = [{"cam_id": k, "cam_name": cam_names.get(k, k), "count": v} for k, v in hotspot_cams]
 
     # Top-5 high-severity incidents for the prompt
-    top_incidents = [a for a in alerts_q if a.sev == "high"][:5]
+    top_incidents = [a for a in alerts_q if (a.sev or "").lower() in ("high", "critical")][:5]
+
+    if not api_key:
+        result = _build_local_briefing(
+            hours_back=hours_back,
+            alerts_q=alerts_q,
+            type_counts=type_counts,
+            sev_counts=sev_counts,
+            hotspot_list=hotspot_list,
+            top_incidents=top_incidents,
+            online_cams=online_cams,
+            total_cams=total_cams,
+        )
+        write_audit(
+            db,
+            user_payload.get("sub", "supervisor"),
+            "ai_briefing",
+            detail=f"Briefing for last {hours_back}h ({len(alerts_q)} alerts, local analytics)",
+        )
+        return {
+            "period_hours": hours_back,
+            "alert_count": len(alerts_q),
+            "type_counts": type_counts,
+            "sev_counts": sev_counts,
+            "engine": "local",
+            "briefing": result,
+        }
     incidents_detail = []
     for a in top_incidents:
         incidents_detail.append({
@@ -3386,7 +3717,38 @@ def ai_surveillance_briefing(
         {"role": "user", "content": user_prompt},
     ]
 
-    raw = _call_agent37(api_key, messages, model=cfg.get("model"), custom_url_override=cfg.get("base_url"))
+    try:
+        raw = _call_agent37(api_key, messages, model=cfg.get("model"), custom_url_override=cfg.get("base_url"))
+        engine_name = _detect_provider(api_key, cfg.get("base_url"))
+    except HTTPException as exc:
+        err_msg = str(exc.detail or "")
+        if any(tok in err_msg for tok in ("401", "403", "API_KEY_INVALID", "invalid or unauthorized")):
+            raise
+        result = _build_local_briefing(
+            hours_back=hours_back,
+            alerts_q=alerts_q,
+            type_counts=type_counts,
+            sev_counts=sev_counts,
+            hotspot_list=hotspot_list,
+            top_incidents=top_incidents,
+            online_cams=online_cams,
+            total_cams=total_cams,
+        )
+        write_audit(
+            db,
+            user_payload.get("sub", "supervisor"),
+            "ai_briefing",
+            detail=f"Briefing for last {hours_back}h ({len(alerts_q)} alerts, local fallback after provider error)",
+        )
+        return {
+            "period_hours": hours_back,
+            "alert_count": len(alerts_q),
+            "type_counts": type_counts,
+            "sev_counts": sev_counts,
+            "engine": "local-fallback",
+            "fallback_reason": err_msg[:220],
+            "briefing": result,
+        }
 
     try:
         clean = raw.strip()
@@ -3395,11 +3757,16 @@ def ai_surveillance_briefing(
             if clean.endswith("```"):
                 clean = clean[:-3]
         result = _json.loads(clean)
+        result["hotspot_cameras"] = _coerce_str_list(result.get("hotspot_cameras"))
+        result["patterns_observed"] = _coerce_str_list(result.get("patterns_observed"))
+        result["recommended_priorities"] = _coerce_str_list(result.get("recommended_priorities"))
+        if not isinstance(result.get("alert_breakdown"), dict) or not result.get("alert_breakdown"):
+            result["alert_breakdown"] = type_counts
     except Exception:
         result = {
             "executive_summary": raw[:600],
             "threat_overview": "UNKNOWN",
-            "hotspot_cameras": [],
+            "hotspot_cameras": [f"{h['cam_name']} ({h['count']} alerts)" for h in hotspot_list],
             "alert_breakdown": type_counts,
             "key_incidents": [],
             "patterns_observed": [],
@@ -3412,13 +3779,14 @@ def ai_surveillance_briefing(
         db,
         user_payload.get("sub", "supervisor"),
         "ai_briefing",
-        detail=f"Briefing for last {hours_back}h ({len(alerts_q)} alerts)",
+        detail=f"Briefing for last {hours_back}h ({len(alerts_q)} alerts, {engine_name})",
     )
     return {
         "period_hours": hours_back,
         "alert_count": len(alerts_q),
         "type_counts": type_counts,
         "sev_counts": sev_counts,
+        "engine": engine_name,
         "briefing": result,
     }
 

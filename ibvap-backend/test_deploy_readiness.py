@@ -6,8 +6,11 @@ Deployment readiness regression suite verifying:
 - Optional low-light LAB CLAHE preprocessing behavior
 """
 import os
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import patch
+import cv2
 import numpy as np
 from fastapi import HTTPException
 from sqlalchemy import create_engine
@@ -192,6 +195,78 @@ class TestDeployReadiness(unittest.TestCase):
         self.assertEqual(report["raw"]["fp"], 0)
         self.assertEqual(report["clahe"]["fp"], 0)
         self.assertGreater(report["clahe_contrast_std"], report["raw_contrast_std"])
+
+    def test_detector_respects_custom_model_path_env(self):
+        from app.yolo_detector import YOLODetector
+
+        with patch.dict(os.environ, {"IBVAP_DETECTOR_MODEL_PATH": "/nonexistent/custom_model.onnx"}):
+            det = YOLODetector()
+            self.assertFalse(det.is_loaded)
+            self.assertEqual(det.model_path, "/nonexistent/custom_model.onnx")
+
+    def test_process_single_frame_night_clahe_integration(self):
+        dark_img = np.full((128, 128, 3), 20, dtype=np.uint8)
+        ok, buf = cv2.imencode(".jpg", dark_img)
+        self.assertTrue(ok)
+        cam = self.db.query(models.Camera).filter(models.Camera.id == "cam-test-1").first()
+        cam.night = True
+        self.db.commit()
+        try:
+            res = video_stream.process_single_frame("cam-test-1", buf.tobytes(), self.db, cam)
+            self.assertTrue(res["low_light_applied"])
+        finally:
+            cam.night = False
+            self.db.commit()
+
+    def test_camera_onboarding_real_http_mjpeg_probe(self):
+        frame = np.full((360, 640, 3), 90, dtype=np.uint8)
+        ok, buf = cv2.imencode(".jpg", frame)
+        self.assertTrue(ok)
+        jpg_bytes = buf.tobytes()
+
+        class _StreamHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                self.end_headers()
+                for _ in range(5):
+                    self.wfile.write(
+                        b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                        + str(len(jpg_bytes)).encode("ascii")
+                        + b"\r\n\r\n"
+                        + jpg_bytes
+                        + b"\r\n"
+                    )
+
+            def log_message(self, format, *args):
+                return
+
+        server = HTTPServer(("127.0.0.1", 0), _StreamHandler)
+        port = server.server_address[1]
+        srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        srv_thread.start()
+        try:
+            with patch.dict(os.environ, {"no_proxy": "127.0.0.1,localhost", "NO_PROXY": "127.0.0.1,localhost"}):
+                body = schemas.CameraCreate(
+                    id="cam-live-probe",
+                    name="Live Loopback Probe",
+                    location="Test Bench",
+                    rtsp_url=f"http://127.0.0.1:{port}/mjpeg",
+                )
+                res = test_camera_onboarding(
+                    site_id="site-alpha",
+                    body=body,
+                    db=self.db,
+                    user_payload=self.admin,
+                )
+            self.assertEqual(res["status"], "passed")
+            self.assertTrue(res["reachability"])
+            self.assertEqual(res["detected_resolution"], "640x360")
+            self.assertGreater(res["measured_fps"], 0.0)
+            self.assertTrue(res["ready_for_activation"])
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 if __name__ == "__main__":
