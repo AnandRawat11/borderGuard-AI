@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
+import { BrandLogo } from '../components/BrandLogo';
 import { dashboard, navigation, signIn } from './content';
 
 export function Brand() {
   return <a className="ib-brand" href="#top" aria-label="BorderGuard AI home">
-    <img width="36" height="36" src="/landing/brandmark.svg" alt="" />
-    <span>BorderGuard <b>AI</b></span>
+    <BrandLogo />
   </a>;
 }
 

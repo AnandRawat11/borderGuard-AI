@@ -1,12 +1,12 @@
 /* One native sticky stage. Its scrollable distance is also the GSAP timeline length. */
-.ib-story { position: relative; height: 545vh; height: 545svh; }
+.ib-story { position: relative; height: 375vh; height: 375svh; }
 .ib-stage {
   position: sticky; top: var(--nav); height: calc(100vh - var(--nav)); height: calc(100svh - var(--nav));
   overflow: hidden; display: flex; flex-direction: column; isolation: isolate; background: var(--paper);
 }
 .ib-cinema-field { position: relative; min-height: 0; flex: 1; display: grid; isolation: isolate; background: #eef0f5; }
 .ib-stage-layout { position: relative; z-index: 1; align-self: center; pointer-events: none; }
-.ib-copy-area { width: min(43vw, 670px); min-height: clamp(345px,29vw,435px); pointer-events: auto; }
+.ib-copy-area { width: min(41vw, 620px); min-height: clamp(290px, 25vw, 390px); pointer-events: auto; }
 .ib-story .ib-chapter[hidden] { display: none; }
 .ib-chapter :is(h1,h2), .ib-static-chapter :is(h1,h2) {
   font: 560 clamp(3.6rem,5.25vw,4.75rem)/1.015 var(--display);
@@ -33,10 +33,13 @@
   background: linear-gradient(90deg,rgba(250,250,252,.87),rgba(250,250,252,.72) 27%,rgba(250,250,252,.08) 49%,transparent 60%);
 }
 .ib-optical {
-  display: grid; place-items: center; left: 44%; right: 2%; opacity: var(--ib-optics, 0);
+  display: grid; place-items: center;
+  left: max(48%, calc(var(--gutter) + min(41vw, 620px) + 28px));
+  right: 2%;
+  opacity: var(--ib-optics, 0);
   background: radial-gradient(ellipse at center,#dae0ec70 5%,transparent 65%);
 }
-.ib-model { position: relative; width: min(90%, 77svh, 740px); aspect-ratio: 1; }
+.ib-model { position: relative; width: min(92%, 74svh, 680px); aspect-ratio: 1; }
 .ib-model .ib-scene-image, .ib-frames { position: absolute; inset: 0; width: 100%; height: 100%; }
 .ib-model .ib-scene-image img { object-fit: contain; }
 .ib-model .ib-image-2, .ib-story[data-chapter="2"] .ib-model .ib-image-1 { visibility: hidden; }
@@ -45,7 +48,9 @@
 .ib-model[data-painted] .ib-frames { visibility: visible; }
 .ib-story .ib-model[data-painted] .ib-scene-image { visibility: hidden; }
 .ib-workspace-scene {
-  left: 48%; right: var(--gutter); display: grid; align-content: center; opacity: var(--ib-preview, 0);
+  left: max(49%, calc(var(--gutter) + min(41vw, 620px) + 32px));
+  right: var(--gutter);
+  display: grid; align-content: center; opacity: var(--ib-preview, 0);
   perspective: 1000px;
 }
 .ib-image-3 {
@@ -63,9 +68,20 @@
 .ib-art-unavailable { display: grid; height: 100%; place-content: center; color: var(--muted); font: 500 .8125rem/1.4 var(--mono); }
 .ib-cinema-footer { flex: none; position: relative; border-block: 1px solid #d6dbe5; background: var(--paper); }
 .ib-story-controls { padding: clamp(9px,1.5vh,17px) 0 clamp(12px,1.8vh,23px); }
-.ib-story-position { display: flex; justify-content: space-between; align-items: center; color: #566073; }
+.ib-story-position { display: flex; justify-content: space-between; align-items: center; gap: 12px; color: #566073; }
 .ib-story-position, .ib-rail-label small { font: 500 .71rem/1.4 var(--mono); }
-.ib-story-position button { display: inline-flex; align-items: center; gap: 9px; min-height: 30px; font: inherit; }
+.ib-story-position button, .ib-skip-intro { display: inline-flex; align-items: center; gap: 9px; min-height: 30px; font: inherit; }
+.ib-story-actions { display: inline-flex; align-items: center; gap: 18px; }
+.ib-skip-intro {
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid #d5dae6;
+  background: var(--paper);
+  color: #424957;
+  font-size: .68rem;
+  transition: border-color var(--hover) var(--ease), color var(--hover) var(--ease);
+}
+.ib-skip-intro:hover { border-color: var(--violet); color: var(--violet); }
 .ib-scroll-symbol { width: 11px; height: 15px; display: inline-block; border: 1px solid #68738a; border-radius: 6px; position: relative; }
 .ib-scroll-symbol::before { content: ''; width: 1px; height: 4px; background: var(--violet); position: absolute; top: 2px; left: 4px; }
 .ib-chapter-count { letter-spacing: .06em; }
@@ -96,7 +112,10 @@
 .ib-static-visual :is(.ib-image-0,.ib-image-4)::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg,#fafafcea,#fafafcac 35%,transparent 63%); }
 
 @media (min-width:851px) and (max-height:750px) {
-  .ib-chapter :is(h1,h2) { margin-block: 16px; }
+  .ib-copy-area { min-height: clamp(235px, 24vw, 320px); }
+  .ib-chapter :is(h1,h2) { margin-block: 12px; font-size: clamp(2.8rem, 4.4vw, 3.85rem); }
+  .ib-chapter h1 { font-size: clamp(3.15rem, 5.2vw, 4.5rem); }
+  .ib-cinema-field .ib-actions { margin-top: 16px; }
   .ib-story-controls { padding-block: 7px 10px; }
   .ib-rail button { min-height: 35px; }
 }

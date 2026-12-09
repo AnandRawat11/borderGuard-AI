@@ -1,0 +1,56 @@
+.brand-logo {
+  --brand-ink: #082e23;
+  --brand-gold: #87651d;
+  --eagle-width: clamp(36px, 3.5vw, 40px);
+  display: inline-flex;
+  align-items: center;
+  gap: clamp(8px, .8vw, 12px);
+  flex: none;
+  vertical-align: middle;
+  white-space: nowrap;
+  font: 600 clamp(22px, 2vw, 24px)/1.05 Inter, Arial, sans-serif;
+}
+
+.brand-logo__eagle {
+  display: block;
+  flex: none;
+  width: var(--eagle-width);
+  height: auto;
+  aspect-ratio: 259 / 237;
+}
+
+.brand-logo__type {
+  display: inline-flex;
+  align-items: center;
+}
+
+.brand-logo__name {
+  color: var(--brand-ink);
+  letter-spacing: -.035em;
+}
+
+.brand-logo__name > span { color: var(--brand-gold); }
+
+.brand-logo--compact, .brand-logo--toolbar, .brand-logo--emblem {
+  --eagle-width: 36px;
+  gap: 8px;
+  font-size: 22px;
+}
+.brand-logo--toolbar .brand-logo__type { display: none; }
+
+.brand-toolbar-link { container: toolbar-logo / inline-size; }
+@container toolbar-logo (min-width: 202px) {
+  .brand-logo--toolbar .brand-logo__type { display: inline-flex; }
+}
+
+/* The public site stays on paper even when the console uses its dark theme. */
+[data-theme="dark"] .spatial-glass-nav .brand-logo {
+  --brand-ink: #ecf4eb;
+  --brand-gold: #e1bb66;
+}
+
+[data-theme="dark"] .spatial-glass-nav .brand-logo__eagle {
+  background: #f2f4ec;
+  border-radius: 4px;
+  box-shadow: 0 0 0 2px #f2f4ec;
+}

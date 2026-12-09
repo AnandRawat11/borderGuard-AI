@@ -1,11 +1,11 @@
 import { useState } from 'react';
 
 const stages = [
-  { name: 'Compatible CCTV', icon: 'device-cctv', title: 'Start with an existing camera.', detail: 'Each compatible video source keeps its own identity in the workspace.' },
-  { name: 'Video processing', icon: 'scan', title: 'Prepare the frames.', detail: 'The video worker reads frames from the configured source and prepares them for analysis.' },
-  { name: 'AI-assisted analytics', icon: 'cpu', title: 'Flag a candidate event.', detail: 'Detections and configured rules flag moments for review, along with their camera and time.' },
-  { name: 'Event review', icon: 'clipboard-list', title: 'Examine the context.', detail: 'An authorized reviewer can inspect the available snapshot, source and event history.' },
-  { name: 'Human verification', icon: 'user-check', title: 'Leave the decision to a person.', detail: 'A reviewer can acknowledge or resolve an event, or record a false positive.' },
+  { name: 'Compatible CCTV', icon: 'device-cctv', title: 'Connect RTSP, HLS or webcam feeds.', detail: 'Live stream probing verifies FPS and resolution while maintaining camera health and tamper screening.' },
+  { name: 'Night-ready ingest', icon: 'scan', title: 'Enhance low-light frames automatically.', detail: 'Optional IR Night mode runs adaptive LAB-CLAHE contrast enhancement before object inference.' },
+  { name: 'AI & Fence rules', icon: 'cpu', title: 'Detect threats & fence crossings.', detail: 'ONNX YOLOv8/v5 + Temporal Weapon Verification evaluate per-camera tripwires and polygon zones.' },
+  { name: 'Voice & AI brief', icon: 'clipboard-list', title: 'Alert with spoken warnings & briefings.', detail: 'Instant English/Hindi voice warnings announce threats while Gemini or Local Analytics summarize patterns.' },
+  { name: 'Human audit vault', icon: 'user-check', title: 'Keep final decisions under supervisor review.', detail: 'Operators inspect SHA-256 signed evidence snapshots, correlate incidents, and record triage outcomes.' },
 ] as const;
 
 export function Workflow() {

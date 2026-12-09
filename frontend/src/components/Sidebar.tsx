@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import { useApp } from '../context/AppContext';
 import { PageId } from '../types';
+import { BrandLogo } from './BrandLogo';
 import { SPATIAL_SPRING } from './Spatial/MotionPrimitives';
 
 interface NavItem {
@@ -178,7 +179,7 @@ export const Sidebar: React.FC = () => {
           sidebarCollapsed ? 'md:w-16 md:min-w-[64px]' : 'md:w-[250px] md:min-w-[250px]'
         } ${mobileMenuOpen ? 'translate-x-0 w-[250px] shadow-elevated' : '-translate-x-full md:translate-x-0'}`}
       >
-        <div className={`h-[68px] border-b border-border-default flex items-center px-3.5 shrink-0 ${
+        <div className={`h-[68px] border-b border-border-default flex items-center px-2.5 shrink-0 ${
           sidebarCollapsed && !mobileMenuOpen ? 'justify-center' : 'justify-between'
         }`}>
           {(!sidebarCollapsed || mobileMenuOpen) ? (
@@ -189,21 +190,10 @@ export const Sidebar: React.FC = () => {
                   e.preventDefault();
                   window.location.href = '/';
                 }}
-                className="flex items-center gap-2.5 min-w-0 cursor-pointer group flex-1 mr-2 text-inherit no-underline"
+                className="flex items-center min-w-0 cursor-pointer flex-1 mr-1 text-inherit no-underline"
                 title="BorderGuard AI — Landing Page"
               >
-                <div className="w-[36px] h-[36px] rounded-[10px] flex items-center justify-center font-black text-sm text-primary-text bg-primary brand-mark font-display shrink-0 shadow-sm transition-transform group-hover:scale-105">
-                  <i className="ti ti-shield-check text-lg" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="font-extrabold text-[14.5px] tracking-tight leading-none text-txt-primary font-display flex items-center gap-1.5">
-                    <span className="truncate">BorderGuard</span>
-                    <span className="text-[9px] px-1 py-0.5 rounded bg-primary-surface text-primary font-bold">AI</span>
-                  </div>
-                  <div className="text-[9px] tracking-[0.08em] uppercase text-txt-muted font-semibold mt-1 leading-none truncate">
-                    Autonomous Defense
-                  </div>
-                </div>
+                <BrandLogo size="compact" />
               </a>
               <button
                 onClick={toggleSidebar}
@@ -219,10 +209,10 @@ export const Sidebar: React.FC = () => {
               onClick={toggleSidebar}
               aria-label="Expand navigation sidebar"
               title="Expand sidebar (BorderGuard AI)"
-              className="w-[38px] h-[38px] rounded-[10px] flex items-center justify-center font-black text-sm text-primary-text bg-primary brand-mark font-display shrink-0 shadow-sm transition-all hover:scale-105 cursor-pointer group"
+              className="w-[40px] h-[40px] rounded-[10px] flex items-center justify-center bg-white/95 border border-border-default shrink-0 shadow-sm transition-all hover:scale-105 cursor-pointer group"
             >
-              <i className="ti ti-shield-check text-lg group-hover:hidden" />
-              <i className="ti ti-layout-sidebar-left-expand text-lg hidden group-hover:block" />
+              <span className="group-hover:hidden"><BrandLogo size="emblem" /></span>
+              <i className="ti ti-layout-sidebar-left-expand text-lg text-primary hidden group-hover:block" />
             </button>
           )}
         </div>

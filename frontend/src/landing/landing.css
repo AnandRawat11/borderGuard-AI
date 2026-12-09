@@ -60,13 +60,8 @@ body:has(.ib-landing) { margin: 0; background: #fafafc; }
 .ib-brand {
   width: max-content;
   display: inline-flex;
-  gap: 10px;
   align-items: center;
-  font: 750 1.4rem/1 var(--display);
-  letter-spacing: -.055em;
 }
-.ib-brand img { flex: none; }
-.ib-brand b { font-weight: 530; color: var(--violet); }
 .ib-nav nav, .ib-nav-actions, .ib-actions { display: flex; align-items: center; }
 .ib-nav nav { gap: clamp(18px, 2.55vw, 44px); }
 .ib-nav nav a, .ib-login {
@@ -117,11 +112,9 @@ body:has(.ib-landing) { margin: 0; background: #fafafc; }
 @media (max-width: 650px) {
   .ib-landing { --nav: 60px; }
   .ib-nav-inner { gap: 4px; }
-  .ib-brand { font-size: 1.09rem; gap: 7px; }
-  .ib-brand img { width: 29px; height: 29px; }
   .ib-small { font-size: .78rem; padding-inline: 11px; min-height: 36px; }
 }
-@media (max-width: 355px) {
+@media (max-width: 455px) {
   .ib-nav-actions .ib-small { display: none; }
   .ib-nav .ib-mobile-launch { display: flex; }
 }

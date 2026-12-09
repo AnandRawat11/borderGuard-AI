@@ -2,10 +2,10 @@ export const dashboard = '/dashboard';
 export const signIn = dashboard + '#sign-in';
 
 export const navigation = [
-  { title: 'Platform', href: '#platform' },
   { title: 'Technology', href: '#experience' },
-  { title: 'Features', href: '#features' },
   { title: 'How it works', href: '#workflow' },
+  { title: 'Platform', href: '#platform' },
+  { title: 'Features', href: '#features' },
 ] as const;
 
 export const chapters = [
@@ -30,8 +30,8 @@ export const chapters = [
   {
     name: 'The workspace', label: 'Unified awareness',
     title: ['One intelligent', 'workspace.'],
-    copy: 'Move from camera status to event review and archived evidence in the operator workspace.',
-    detail: 'Signed-out demonstration', graphic: 'A signed-out demonstration of the actual surveillance overview, with empty camera and evidence lists.',
+    copy: 'Move from live camera status and fence rules to AI briefings, voice warnings, and archived evidence.',
+    detail: 'Command workspace', graphic: 'Surveillance overview of the BorderGuard AI operator workspace.',
   },
   {
     name: 'The frontier', label: 'Human-supervised review',
@@ -52,10 +52,10 @@ export function frameUrl(size: FrameSize, index: number) {
 }
 
 export const views = [
-  { name: 'Overview', image: '/landing/workspace/overview.webp', alt: 'Surveillance overview with empty alert and evidence lists and camera status.',
-    text: 'See camera status, recent alerts and evidence shortcuts in one view.' },
-  { name: 'Event review', image: '/landing/workspace/events.webp', alt: 'Event review workspace showing filters and an empty event list.',
-    text: 'Filter candidate events by source, priority and review state.' },
-  { name: 'Evidence vault', image: '/landing/workspace/evidence.webp', alt: 'Evidence vault with search and filters in an empty workspace.',
-    text: 'Find archived records and inspect the evidence attached to an event.' },
+  { name: 'Overview', image: '/landing/workspace/overview.webp', alt: 'Surveillance overview workspace showing active camera feeds, alert filters, and evidence shortcuts.',
+    text: 'Monitor live camera status, recent alerts, and tactical shortcuts from one view.' },
+  { name: 'Event review', image: '/landing/workspace/events.webp', alt: 'Event review workspace showing multi-filter triage across source, severity, and lifecycle state.',
+    text: 'Filter candidate detections by source, severity, fence rule, and review disposition.' },
+  { name: 'Evidence vault', image: '/landing/workspace/evidence.webp', alt: 'Forensic evidence vault with SHA-256 ledger verification, search, and CSV export.',
+    text: 'Verify SHA-256 evidence records, inspect snapshots, and export audit trails.' },
 ] as const;

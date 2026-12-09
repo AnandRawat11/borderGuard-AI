@@ -107,10 +107,10 @@ export function Cinema() {
         <figure className="ib-visual" aria-label={chapters[0].graphic}>
           <div className="ib-scene ib-frontier"><SceneImage index={0} priority /></div>
           <div className="ib-scene ib-optical"><div className="ib-model">
-            <SceneImage index={1} /><SceneImage index={2} />
+            <SceneImage index={1} priority /><SceneImage index={2} />
             <canvas ref={canvas} className="ib-frames" aria-hidden="true" />
           </div></div>
-          <div className="ib-scene ib-workspace-scene"><SceneImage index={3} /></div>
+          <div className="ib-scene ib-workspace-scene"><SceneImage index={3} priority /></div>
           <div className="ib-scene ib-ridgeline"><SceneImage index={4} /></div>
           <figcaption className="ib-optic-caption">{chapters[0].detail}</figcaption>
         </figure>
@@ -122,9 +122,12 @@ export function Cinema() {
       </div>
       <div className="ib-cinema-footer"><div className="ib-wrap ib-story-controls">
         <div className="ib-story-position">
-          <button type="button" className="ib-next-chapter" onClick={() => jump(Number(host.current?.dataset.chapter ?? 0) + 1)}>
-            <span className="ib-scroll-symbol" aria-hidden="true" /><span>Scroll to explore</span>
-          </button>
+          <div className="ib-story-actions">
+            <button type="button" className="ib-next-chapter" onClick={() => jump(Number(host.current?.dataset.chapter ?? 0) + 1)}>
+              <span className="ib-scroll-symbol" aria-hidden="true" /><span>Scroll to explore</span>
+            </button>
+            <a className="ib-skip-intro" href="#workflow">Skip intro ↓</a>
+          </div>
           <span className="ib-chapter-count" aria-label="Chapter 1 of 5"><b>01</b> / 05</span>
         </div>
         <nav className="ib-rail" aria-label="Cinematic chapters">

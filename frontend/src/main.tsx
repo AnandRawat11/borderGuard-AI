@@ -19,7 +19,7 @@ if (publicEntry) {
   document.head.appendChild(poster);
 } else {
   document.title = 'IBVAP | Intelligent Border Video Analytics Platform';
-  document.querySelector('link[rel="icon"]')?.setAttribute('href', '/favicon.svg');
+  document.querySelector('link[rel="icon"]')?.setAttribute('href', '/landing/logo-emblem.png');
   document.querySelector('meta[name="description"]')?.setAttribute('content',
     'IBVAP command center for monitoring camera feeds, reviewing security alerts, and inspecting forensic evidence.');
 }
