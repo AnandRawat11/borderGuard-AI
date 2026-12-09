@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
+import { BrandLogo } from './BrandLogo';
 import { SpatialOverlay } from './Spatial/MotionPrimitives';
 
 const PAGE_META: Record<string, { section: string; label: string; icon: string }> = {
@@ -16,9 +17,9 @@ const PAGE_META: Record<string, { section: string; label: string; icon: string }
   'dashboard-settings': { section: 'System', label: 'Dashboard Config', icon: 'ti-adjustments' },
   'ai-investigation': { section: 'Intelligence', label: 'Incident Investigation', icon: 'ti-brain' },
   'ai-briefing': { section: 'Intelligence', label: 'Surveillance Briefing', icon: 'ti-file-report' },
-  contact: { section: 'Support', label: 'Tactical Support', icon: 'ti-headset' },
+  contact: { section: 'Support', label: 'Tactical Support', icon: 'ti-phone' },
   privacy: { section: 'Legal', label: 'Privacy Protocol', icon: 'ti-shield-lock' },
-  terms: { section: 'Legal', label: 'Security Charter', icon: 'ti-file-text' },
+  terms: { section: 'Legal', label: 'Security Charter', icon: 'ti-license' },
 };
 
 export const Topbar: React.FC = () => {
@@ -38,6 +39,12 @@ export const Topbar: React.FC = () => {
     openLightbox,
     soundEnabled,
     toggleSound,
+    voiceSupported,
+    voiceEnabled,
+    toggleVoice,
+    voiceLanguage,
+    setVoiceLanguage,
+    testVoice,
     sidebarCollapsed,
     login,
     register,
@@ -46,6 +53,7 @@ export const Topbar: React.FC = () => {
 
   const [timeStr, setTimeStr] = useState<string>('--:--:--');
   const [notificationsOpen, setNotificationsOpen] = useState<boolean>(false);
+  const [voiceOpen, setVoiceOpen] = useState<boolean>(false);
   const [profileOpen, setProfileOpen] = useState<boolean>(() => window.location.hash === '#sign-in');
   const [authMode, setAuthMode] = useState<'signin' | 'register'>('signin');
   const [loginUsername, setLoginUsername] = useState<string>('');
@@ -55,6 +63,7 @@ export const Topbar: React.FC = () => {
   const [authError, setAuthError] = useState<string | null>(null);
 
   const notifRef = useRef<HTMLDivElement>(null);
+  const voiceRef = useRef<HTMLDivElement>(null);
   const profileRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -71,6 +80,9 @@ export const Topbar: React.FC = () => {
       if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
         setNotificationsOpen(false);
       }
+      if (voiceRef.current && !voiceRef.current.contains(e.target as Node)) {
+        setVoiceOpen(false);
+      }
       if (profileRef.current && !profileRef.current.contains(e.target as Node)) {
         setProfileOpen(false);
       }
@@ -78,6 +90,7 @@ export const Topbar: React.FC = () => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setNotificationsOpen(false);
+        setVoiceOpen(false);
         setProfileOpen(false);
       }
     };
@@ -133,7 +146,7 @@ export const Topbar: React.FC = () => {
   return (
     <header className="h-[68px] shrink-0 topbar spatial-glass-nav text-txt-primary flex items-center px-2 sm:px-4 lg:px-7 gap-1 sm:gap-2 lg:gap-5 select-none z-30 relative border-b border-border-default">
       {/* Mobile Drawer Button & Brand */}
-      <div className="flex md:hidden items-center gap-1.5 min-w-0">
+      <div className="flex flex-1 md:hidden items-center gap-1.5 min-w-0">
         <button
           onClick={toggleMobileMenu}
           className="p-1.5 rounded-[10px] text-txt-secondary hover:text-primary hover:bg-primary-surface/70 transition-colors cursor-pointer shrink-0"
@@ -147,13 +160,10 @@ export const Topbar: React.FC = () => {
             e.preventDefault();
             window.location.href = '/';
           }}
-          className="flex items-center gap-1.5 cursor-pointer text-inherit no-underline min-w-0"
+          className="brand-toolbar-link flex flex-1 items-center cursor-pointer text-inherit no-underline min-w-0"
           title="BorderGuard AI — Landing Page"
         >
-          <div className="w-7 h-7 rounded-[8px] flex items-center justify-center font-black text-xs text-primary-text bg-primary brand-mark font-display shrink-0 shadow-sm">
-            <i className="ti ti-shield-check text-sm" />
-          </div>
-          <span className="hidden min-[380px]:inline font-extrabold text-xs sm:text-sm text-txt-primary font-display truncate">BorderGuard</span>
+          <BrandLogo size="toolbar" />
         </a>
       </div>
 
@@ -168,7 +178,7 @@ export const Topbar: React.FC = () => {
       </div>
 
       {/* Center Spacer */}
-      <div className="flex-1" />
+      <div className="hidden md:block flex-1" />
 
       {/* Right Controls */}
       <div className="flex items-center gap-0.5 sm:gap-1 lg:gap-2.5 shrink-0">
@@ -212,6 +222,128 @@ export const Topbar: React.FC = () => {
         >
           <i className={`ti ${soundEnabled ? 'ti-volume' : 'ti-volume-3'} text-base`} />
         </button>
+
+        {/* Voice Warning Assistant Popover */}
+        <div ref={voiceRef} className="relative">
+          <button
+            id="topbar-voice-btn"
+            onClick={() => setVoiceOpen(prev => !prev)}
+            className={`relative p-2 rounded-[10px] hover:bg-primary-surface/70 transition-colors cursor-pointer ${
+              voiceSupported && voiceEnabled && soundEnabled ? 'text-primary' : 'text-txt-muted'
+            }`}
+            title={voiceEnabled ? `Voice Warnings On (${voiceLanguage.toUpperCase()})` : 'Voice Warnings Paused'}
+            aria-label="Voice Warning Settings"
+          >
+            <i className="ti ti-radio text-base" />
+            {voiceSupported && voiceEnabled && soundEnabled && (
+              <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-online ring-2 ring-surface" />
+            )}
+          </button>
+
+          {voiceOpen && (
+            <SpatialOverlay className="ui-popover spatial-glass-overlay fixed sm:absolute left-4 right-4 sm:left-auto sm:right-0 top-[74px] sm:top-full sm:mt-2 sm:w-72 p-3.5 z-50 text-xs text-txt-primary space-y-3">
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-border-default">
+                <div className="flex items-center gap-1.5 font-bold text-txt-primary">
+                  <i className="ti ti-radio text-primary text-sm" />
+                  <span>Voice Warnings</span>
+                </div>
+                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                  !voiceSupported
+                    ? 'bg-surface text-txt-muted'
+                    : !soundEnabled
+                      ? 'bg-status-warning-surface text-status-warning'
+                      : voiceEnabled
+                        ? 'bg-status-success-surface text-status-success'
+                        : 'bg-surface text-txt-muted'
+                }`}>
+                  {!voiceSupported ? 'UNSUPPORTED' : !soundEnabled ? 'SOUND MUTED' : voiceEnabled ? 'ACTIVE' : 'PAUSED'}
+                </span>
+              </div>
+
+              {!voiceSupported ? (
+                <p className="text-[11px] text-txt-muted">
+                  Browser speech synthesis is unavailable in this environment.
+                </p>
+              ) : (
+                <>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-medium text-txt-secondary">Spoken threat alerts</span>
+                    <button
+                      type="button"
+                      id="voice-toggle-switch"
+                      onClick={toggleVoice}
+                      className={`px-2.5 py-1 rounded-full text-[10px] font-bold border transition-colors ${
+                        voiceEnabled
+                          ? 'bg-primary text-primary-text border-primary'
+                          : 'bg-surface text-txt-muted border-border-default'
+                      }`}
+                    >
+                      {voiceEnabled ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-txt-muted">Language</div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setVoiceLanguage('en')}
+                        className={`py-1.5 rounded-[8px] text-[11px] font-semibold border transition-colors ${
+                          voiceLanguage === 'en'
+                            ? 'bg-primary-surface text-primary border-primary-border'
+                            : 'bg-surface/70 text-txt-secondary border-border-default hover:text-txt-primary'
+                        }`}
+                      >
+                        English (IN)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setVoiceLanguage('hi')}
+                        className={`py-1.5 rounded-[8px] text-[11px] font-semibold border transition-colors ${
+                          voiceLanguage === 'hi'
+                            ? 'bg-primary-surface text-primary border-primary-border'
+                            : 'bg-surface/70 text-txt-secondary border-border-default hover:text-txt-primary'
+                        }`}
+                      >
+                        Hindi (IN)
+                      </button>
+                    </div>
+                  </div>
+
+                  {!soundEnabled && (
+                    <div className="text-[11px] text-status-warning bg-status-warning-surface border border-status-warning-border rounded-[8px] p-2 flex items-center justify-between gap-2">
+                      <span>Sound is muted.</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          toggleSound();
+                          if (!voiceEnabled) toggleVoice();
+                        }}
+                        className="font-bold underline shrink-0"
+                      >
+                        Unmute
+                      </button>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    id="voice-test-btn"
+                    onClick={() => {
+                      if (!soundEnabled) toggleSound();
+                      if (!voiceEnabled) toggleVoice();
+                      testVoice(voiceLanguage);
+                    }}
+                    className="w-full flex items-center justify-center gap-1.5 py-2 rounded-[8px] font-bold text-[11px] brand-button"
+                  >
+                    <i className="ti ti-player-play text-xs" />
+                    Test Voice Warning
+                  </button>
+                </>
+              )}
+            </SpatialOverlay>
+          )}
+        </div>
 
         {/* Notifications Popover */}
         <div ref={notifRef} className="relative">
@@ -302,6 +434,11 @@ export const Topbar: React.FC = () => {
 
           {profileOpen && (
             <SpatialOverlay className="ui-popover spatial-glass-overlay absolute right-0 top-full mt-2 w-64 max-w-[calc(100vw-2rem)] py-1.5 z-50 text-xs text-txt-primary">
+              {!currentUser && (
+                <div className="mx-3 border-b border-border-subtle py-2.5">
+                  <BrandLogo size="compact" />
+                </div>
+              )}
               {currentUser ? (
                 <>
                   <div className="px-3 py-2 border-b border-border-subtle">

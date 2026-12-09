@@ -149,7 +149,7 @@ export const DashboardHome: React.FC = () => {
       <div className="hero-banner shrink-0">
         <div
           aria-hidden="true"
-          className="spatial-orb spatial-orb-mini hidden sm:block absolute -right-3 -top-5"
+          className="spatial-orb spatial-orb-mini hidden sm:block absolute right-1 -top-5"
         />
         <div className="hero-copy">
           <h2>Review the moment that matters.</h2>

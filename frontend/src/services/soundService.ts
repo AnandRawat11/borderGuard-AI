@@ -1,8 +1,73 @@
 /**
- * Tactical Audio Synthesizer and Web Notification Engine for IBVAP.
- * Uses the Web Audio API to synthesize tactical alarms, chimes, and sirens
- * without requiring external sound file dependencies or network requests.
+ * Tactical Audio Synthesizer, Voice Warning Assistant & Web Notification Engine for IBVAP.
+ * Uses Web Audio API tones plus optional Web Speech Synthesis (en-IN / hi-IN)
+ * with zero external dependencies or network requests.
  */
+
+export type VoiceLanguage = 'en' | 'hi';
+
+export interface VoiceAlertInput {
+  type?: string;
+  sev?: string;
+  camId?: string;
+  camName?: string;
+  detail?: string;
+  detectedClass?: string;
+}
+
+export function buildVoiceWarningMessage(
+  input: VoiceAlertInput,
+  lang: VoiceLanguage = 'en',
+): string {
+  const rawCam = (input.camName || input.camId || 'perimeter camera').replace(/[·_]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const type = (input.type || 'suspicious').toLowerCase();
+  const sev = (input.sev || '').toLowerCase();
+  const item = (input.detectedClass || '').replace(/[_-]+/g, ' ').trim();
+
+  if (lang === 'hi') {
+    if (type === 'weapon') {
+      return item
+        ? `Chetavni! ${rawCam} par sandigdh hathiyar ${item} detect hua hai.`
+        : `Chetavni! ${rawCam} par high priority weapon detect hua hai.`;
+    }
+    if (type === 'intrusion') {
+      return `Savdhan! ${rawCam} par perimeter intrusion detect hua hai.`;
+    }
+    if (type === 'watchlist') {
+      return `Savdhan! ${rawCam} par watchlist vyakti ki pahchan hui hai.`;
+    }
+    if (type === 'anpr') {
+      return `Suchna! ${rawCam} par vehicle number plate detect hua hai.`;
+    }
+    if (item) {
+      return `Savdhan! ${rawCam} par sandigdh vastu ${item} detect hui hai.`;
+    }
+    return sev === 'high'
+      ? `Chetavni! ${rawCam} par gambhir sandigdh gatividhi detect hui hai.`
+      : `Savdhan! ${rawCam} par sandigdh gatividhi detect hui hai.`;
+  }
+
+  if (type === 'weapon') {
+    return item
+      ? `Warning! Critical weapon alert: ${item} detected on ${rawCam}.`
+      : `Warning! Critical weapon threat detected on ${rawCam}.`;
+  }
+  if (type === 'intrusion') {
+    return `Alert! Perimeter intrusion detected on ${rawCam}.`;
+  }
+  if (type === 'watchlist') {
+    return `Alert! Watchlist subject matched on ${rawCam}.`;
+  }
+  if (type === 'anpr') {
+    return `Notice! Vehicle plate detected on ${rawCam}.`;
+  }
+  if (item) {
+    return `Alert! Suspicious item ${item} detected on ${rawCam}.`;
+  }
+  return sev === 'high'
+    ? `Warning! High priority suspicious activity detected on ${rawCam}.`
+    : `Alert! Suspicious activity detected on ${rawCam}.`;
+}
 
 class SoundService {
   private audioCtx: AudioContext | null = null;
@@ -11,6 +76,10 @@ class SoundService {
   private sirenInterval: any = null;
   private sirenActive: boolean = false;
   private desktopNotificationsEnabled: boolean = false;
+  private voiceEnabled: boolean = true;
+  private voiceLanguage: VoiceLanguage = 'en';
+  private lastSpokenAt: Map<string, number> = new Map();
+  private readonly voiceCooldownMs = 12000;
   private listeners: Set<() => void> = new Set();
 
   constructor() {
@@ -27,6 +96,14 @@ class SoundService {
       const savedDesktop = localStorage.getItem('ibvap_desktop_notifications');
       if (savedDesktop !== null) {
         this.desktopNotificationsEnabled = savedDesktop === 'true';
+      }
+      const savedVoice = localStorage.getItem('ibvap_voice_enabled');
+      if (savedVoice !== null) {
+        this.voiceEnabled = savedVoice === 'true';
+      }
+      const savedVoiceLang = localStorage.getItem('ibvap_voice_lang');
+      if (savedVoiceLang === 'hi' || savedVoiceLang === 'en') {
+        this.voiceLanguage = savedVoiceLang;
       }
     } catch {
       // Ignore storage errors
@@ -78,10 +155,140 @@ class SoundService {
     try {
       localStorage.setItem('ibvap_sound_muted', String(muted));
     } catch {}
-    if (muted && this.sirenActive) {
-      this.stopSiren();
+    if (muted) {
+      if (this.sirenActive) {
+        this.stopSiren();
+      }
+      this.stopVoice();
     }
     this.notify();
+  }
+
+  public isVoiceSupported(): boolean {
+    return (
+      typeof window !== 'undefined' &&
+      'speechSynthesis' in window &&
+      typeof SpeechSynthesisUtterance !== 'undefined'
+    );
+  }
+
+  public getVoiceEnabled(): boolean {
+    return this.voiceEnabled;
+  }
+
+  public setVoiceEnabled(enabled: boolean) {
+    this.voiceEnabled = enabled;
+    try {
+      localStorage.setItem('ibvap_voice_enabled', String(enabled));
+    } catch {}
+    if (!enabled) {
+      this.stopVoice();
+    }
+    this.notify();
+  }
+
+  public toggleVoice(): boolean {
+    const next = !this.voiceEnabled;
+    this.setVoiceEnabled(next);
+    return next;
+  }
+
+  public getVoiceLanguage(): VoiceLanguage {
+    return this.voiceLanguage;
+  }
+
+  public setVoiceLanguage(lang: VoiceLanguage) {
+    this.voiceLanguage = lang === 'hi' ? 'hi' : 'en';
+    try {
+      localStorage.setItem('ibvap_voice_lang', this.voiceLanguage);
+    } catch {}
+    this.notify();
+  }
+
+  public stopVoice() {
+    if (!this.isVoiceSupported()) return;
+    try {
+      window.speechSynthesis.cancel();
+    } catch {
+      // Ignore speech synthesis errors
+    }
+  }
+
+  public speakAlertWarning(
+    input: VoiceAlertInput,
+    options: { force?: boolean; lang?: VoiceLanguage } = {},
+  ): boolean {
+    if (this.isMuted || this.volume <= 0 || !this.voiceEnabled || !this.isVoiceSupported()) {
+      return false;
+    }
+
+    const now = Date.now();
+    const cooldownKey = `${input.camId || input.camName || 'sector'}:${(input.type || 'suspicious').toLowerCase()}`;
+    if (!options.force) {
+      const last = this.lastSpokenAt.get(cooldownKey) || 0;
+      if (now - last < this.voiceCooldownMs) {
+        return false;
+      }
+    }
+
+    const lang = options.lang || this.voiceLanguage;
+    const message = buildVoiceWarningMessage(input, lang);
+
+    try {
+      const synth = window.speechSynthesis;
+      const isUrgent = (input.sev || '').toLowerCase() === 'high' || (input.type || '').toLowerCase() === 'weapon';
+
+      if (options.force || isUrgent) {
+        synth.cancel();
+      } else if (synth.speaking || synth.pending) {
+        // Avoid queuing multiple low/medium warnings over active speech
+        return false;
+      }
+
+      const utterance = new SpeechSynthesisUtterance(message);
+      const targetLangTag = lang === 'hi' ? 'hi-IN' : 'en-IN';
+      utterance.lang = targetLangTag;
+      utterance.volume = Math.max(0, Math.min(1, this.volume));
+      utterance.rate = 1.0;
+      utterance.pitch = isUrgent ? 1.05 : 1.0;
+
+      const voices = typeof synth.getVoices === 'function' ? synth.getVoices() : [];
+      if (voices.length > 0) {
+        const preferred =
+          voices.find(v => v.lang.toLowerCase() === targetLangTag.toLowerCase()) ||
+          voices.find(v => v.lang.toLowerCase().startsWith(lang === 'hi' ? 'hi' : 'en'));
+        if (preferred) {
+          utterance.voice = preferred;
+        }
+      }
+
+      if (this.lastSpokenAt.size >= 200) {
+        const oldestKey = this.lastSpokenAt.keys().next().value;
+        if (oldestKey) this.lastSpokenAt.delete(oldestKey);
+      }
+      this.lastSpokenAt.set(cooldownKey, now);
+
+      synth.speak(utterance);
+      return true;
+    } catch (e) {
+      console.warn('Voice warning synthesis skipped:', e);
+      return false;
+    }
+  }
+
+  public testVoiceWarning(lang?: VoiceLanguage): boolean {
+    if (lang) {
+      this.setVoiceLanguage(lang);
+    }
+    return this.speakAlertWarning(
+      {
+        type: 'weapon',
+        sev: 'high',
+        camName: 'Camera 1',
+        detectedClass: 'knife',
+      },
+      { force: true, lang: lang || this.voiceLanguage },
+    );
   }
 
   public toggleMute(): boolean {
@@ -190,6 +397,7 @@ class SoundService {
       this.sirenActive = false;
       this.notify();
     }
+    this.stopVoice();
   }
 
   /**

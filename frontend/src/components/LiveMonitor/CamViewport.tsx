@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '../../context/AppContext';
 import { getSceneSvg } from '../../services/mockScenes';
 import { api, SingleFrameAnalysis } from '../../services/api';
+import { soundService } from '../../services/soundService';
 import { isWebcamCapable } from '../../utils/camera';
 import { getPrimaryTripwireY } from '../../utils/fenceRules';
 
@@ -37,8 +38,36 @@ export const CamViewport: React.FC = () => {
     metrics,
     backendConnected,
     apiAvailable,
-    demoMode
+    demoMode,
+    armed
   } = useApp();
+
+  const maybeSpeakFrameDetection = (
+    detections: Array<{ className?: string }> = [],
+    alertTriggered?: boolean,
+    alertType?: string | null,
+  ) => {
+    if (!armed) return;
+    const weaponMatch = detections.find(d =>
+      ['knife', 'scissors', 'baseball bat', 'weapon', 'gun', 'pistol', 'rifle'].includes((d.className || '').toLowerCase())
+    );
+    const bagMatch = detections.find(d =>
+      ['backpack', 'suitcase', 'handbag'].includes((d.className || '').toLowerCase())
+    );
+    if (weaponMatch) {
+      soundService.speakAlertWarning(
+        { type: 'weapon', sev: 'high', camId: cam.id, camName: cam.name, detectedClass: weaponMatch.className },
+      );
+    } else if (alertTriggered) {
+      soundService.speakAlertWarning(
+        { type: alertType || 'intrusion', sev: 'high', camId: cam.id, camName: cam.name },
+      );
+    } else if (bagMatch) {
+      soundService.speakAlertWarning(
+        { type: 'loiter', sev: 'med', camId: cam.id, camName: cam.name, detectedClass: bagMatch.className },
+      );
+    }
+  };
 
   const [simBoxes, setSimBoxes] = useState<any[]>([]);
   const [timeStamp, setTimeStamp] = useState<string>('');
@@ -85,6 +114,7 @@ export const CamViewport: React.FC = () => {
                 const res = await api.processSingleFrame(cam.id, file, currentUser?.accessToken, cam.night ? true : undefined);
                 setAnalysisResult(res);
                 setStepInfo(`Webcam frame analyzed: ${res.numDetections} objects (${res.processingTimeMs}ms)${res.lowLightApplied ? ' · CLAHE' : ''}`);
+                maybeSpeakFrameDetection(res.detections, res.alertTriggered, res.alertType);
               } catch (err) {
                 console.warn('Backend analysis of webcam frame:', err);
               }
@@ -100,6 +130,7 @@ export const CamViewport: React.FC = () => {
           const res = await api.processSingleFrame(cam.id, undefined, currentUser?.accessToken, cam.night ? true : undefined);
           setAnalysisResult(res);
           setStepInfo(`Analyzed frame: ${res.numDetections} objects (${res.processingTimeMs}ms)${res.lowLightApplied ? ' · CLAHE' : ''}`);
+          maybeSpeakFrameDetection(res.detections, res.alertTriggered, res.alertType);
         } catch (err) {
           console.warn('Backend analysis of single frame:', err);
         }
@@ -193,13 +224,26 @@ export const CamViewport: React.FC = () => {
           // If backend returned detections, use high-accuracy YOLO ONNX detections
           setAnalysisResult(res);
           setStepInfo(`YOLO ONNX: ${res.detections.length} target${res.detections.length !== 1 ? 's' : ''} (${res.processingTimeMs}ms)${res.lowLightApplied ? ' · CLAHE' : ''}`);
+          maybeSpeakFrameDetection(res.detections, res.alertTriggered, res.alertType);
+        } else if (clientDets.length > 0) {
+          maybeSpeakFrameDetection(
+            clientDets,
+            clientDets.some(d => d.className === 'knife' || d.className === 'scissors'),
+            clientDets.some(d => d.className === 'knife') ? 'weapon' : undefined,
+          );
         } else if (clientDets.length === 0) {
           setAnalysisResult(res);
           setStepInfo(`0 targets detected (${res.processingTimeMs}ms)${res.lowLightApplied ? ' · CLAHE' : ''}`);
         }
       } catch (backendErr: any) {
         console.warn('Backend YOLO processing error:', backendErr);
-        if (clientDets.length === 0) {
+        if (clientDets.length > 0) {
+          maybeSpeakFrameDetection(
+            clientDets,
+            clientDets.some(d => d.className === 'knife' || d.className === 'scissors'),
+            clientDets.some(d => d.className === 'knife') ? 'weapon' : undefined,
+          );
+        } else {
           alert(`Analysis error: ${backendErr.message}`);
         }
       }
@@ -351,7 +395,7 @@ export const CamViewport: React.FC = () => {
         </div>
 
         {/* Right: Camera Status & Clean Action Tools */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center flex-wrap gap-1.5 sm:gap-2 max-w-full shrink-0">
           {/* Status Badge */}
           <span className={`flex items-center gap-1.5 px-2.5 py-1 rounded-[8px] text-xs font-bold ${
             cam.online
@@ -417,7 +461,7 @@ export const CamViewport: React.FC = () => {
                   className="p-1.5 px-2 rounded-[8px] border border-border-default bg-surface/70 hover:bg-surface text-txt-muted hover:text-txt-primary text-xs font-medium flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-60"
                   title="Step 1 Frame Forward & Detect"
                 >
-                  <i className="ti ti-player-track-next text-sm" />
+                  <i className="ti ti-chevron-right text-sm" />
                   <span className="hidden lg:inline">Step</span>
                 </button>
               )}

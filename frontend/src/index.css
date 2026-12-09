@@ -795,11 +795,12 @@ h1, h2, h3, h4, .font-display {
   grid-template-columns: minmax(0, 1.6fr) minmax(310px, 1fr);
   gap: 18px;
   align-items: start;
+  min-width: 0;
 }
 
 @media (max-width: 1080px) {
   .columns {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 16px;
   }
 }
@@ -821,6 +822,7 @@ h1, h2, h3, h4, .font-display {
 }
 
 .panel {
+  min-width: 0;
   background: var(--glass-bg);
   -webkit-backdrop-filter: blur(24px) saturate(145%);
   backdrop-filter: blur(24px) saturate(145%);
@@ -1201,7 +1203,7 @@ h1, h2, h3, h4, .font-display {
 
 .time-row {
   display: grid;
-  grid-template-columns: 50px 22px 1fr;
+  grid-template-columns: 50px 22px minmax(0, 1fr);
   align-items: start;
   padding: 7px 0;
   position: relative;
@@ -1232,6 +1234,8 @@ h1, h2, h3, h4, .font-display {
 .time-row span:last-child {
   font-size: 11px;
   color: var(--ink);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .time-row small {

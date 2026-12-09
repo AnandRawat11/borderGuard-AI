@@ -2,7 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useRef, useMemo,
 import { Camera, Alert, PageId, DetectionBox, TypeMeta, AlertState, WatchlistEntry, FenceRule } from '../types';
 import { captureFrameWithBoxes } from '../services/evidenceCapture';
 import { api, UserAuth, MetricsResponse, ReadinessResponse } from '../services/api';
-import { soundService } from '../services/soundService';
+import { soundService, VoiceLanguage } from '../services/soundService';
 import { evaluateDetectionAgainstRules } from '../utils/fenceRules';
 import {
   isWebcamCapable,
@@ -145,6 +145,12 @@ interface AppContextType {
   closePatrolModal: () => void;
   soundEnabled: boolean;
   toggleSound: () => void;
+  voiceSupported: boolean;
+  voiceEnabled: boolean;
+  toggleVoice: () => void;
+  voiceLanguage: VoiceLanguage;
+  setVoiceLanguage: (lang: VoiceLanguage) => void;
+  testVoice: (lang?: VoiceLanguage) => boolean;
   soundVolume: number;
   setSoundVolume: (volume: number) => void;
   isSirenActive: boolean;
@@ -280,6 +286,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [soundVolumeState, setSoundVolumeState] = useState<number>(() => soundService.getVolume());
   const [isSirenActive, setIsSirenActive] = useState<boolean>(() => soundService.isSirenOn());
   const [desktopNotifs, setDesktopNotifs] = useState<boolean>(() => soundService.getDesktopNotifications());
+  const [voiceEnabledState, setVoiceEnabledState] = useState<boolean>(() => soundService.getVoiceEnabled());
+  const [voiceLangState, setVoiceLangState] = useState<VoiceLanguage>(() => soundService.getVoiceLanguage());
   const [dismissedCriticalId, setDismissedCriticalId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -288,6 +296,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setSoundVolumeState(soundService.getVolume());
       setIsSirenActive(soundService.isSirenOn());
       setDesktopNotifs(soundService.getDesktopNotifications());
+      setVoiceEnabledState(soundService.getVoiceEnabled());
+      setVoiceLangState(soundService.getVoiceLanguage());
     });
   }, []);
 
@@ -557,9 +567,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 return [incoming, ...prev];
               });
 
-              // Audible notification cue & OS desktop notification
+              // Audible notification cue, voice warning & OS desktop notification
               if (armed) {
                 soundService.playAlertSound(incoming.sev);
+                soundService.speakAlertWarning({
+                  type: incoming.type,
+                  sev: incoming.sev,
+                  camId: incoming.camId,
+                  camName: incoming.camName,
+                  detail: incoming.detail,
+                });
                 if (incoming.sev === 'high') {
                   soundService.dispatchDesktopNotification(`[CRITICAL ALERT] ${incoming.type.toUpperCase()}`, {
                     body: `${incoming.camName}: ${incoming.detail}`,
@@ -1687,9 +1704,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const addAlert = (alert: Alert) => {
     setAlerts(prev => [alert, ...prev]);
 
-    // Audible alarm & desktop notification
+    // Audible alarm, voice warning & desktop notification
     if (armed) {
       soundService.playAlertSound(alert.sev);
+      soundService.speakAlertWarning({
+        type: alert.type,
+        sev: alert.sev,
+        camId: alert.camId,
+        camName: alert.camName,
+        detail: alert.detail,
+      });
       if (alert.sev === 'high') {
         soundService.dispatchDesktopNotification(`[CRITICAL BORDER THREAT] ${alert.type.toUpperCase()}`, {
           body: `${alert.camName}: ${alert.detail}`,
@@ -1761,6 +1785,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const toggleSound = () => soundService.toggleMute();
+  const toggleVoice = () => {
+    const enabled = soundService.toggleVoice();
+    showNotice('success', enabled ? 'Voice warning assistant enabled.' : 'Voice warning assistant paused.');
+  };
+  const setVoiceLanguage = (lang: VoiceLanguage) => soundService.setVoiceLanguage(lang);
+  const testVoice = (lang?: VoiceLanguage) => soundService.testVoiceWarning(lang);
   const setSoundVolume = (vol: number) => soundService.setVolume(vol);
   const silenceSiren = () => {
     soundService.stopSiren();
@@ -2161,6 +2191,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         closeMobileMenu,
         soundEnabled: !soundMuted,
         toggleSound,
+        voiceSupported: soundService.isVoiceSupported(),
+        voiceEnabled: voiceEnabledState,
+        toggleVoice,
+        voiceLanguage: voiceLangState,
+        setVoiceLanguage,
+        testVoice,
         soundVolume: soundVolumeState,
         setSoundVolume,
         isSirenActive,

@@ -72,7 +72,7 @@ export const AiPipeline: React.FC = () => {
     {
       stage: 'Stage 4 · Sensor Integrity',
       name: 'OpenCV Tamper & Health Screening',
-      icon: 'ti-camera-check',
+      icon: 'ti-camera',
       accent: 'var(--warning-ink)',
       lat: '< 1.5ms',
       fps: 'Obstruction, Defocus, Freeze',
@@ -181,34 +181,36 @@ export const AiPipeline: React.FC = () => {
 
         <div className="divide-y divide-border-subtle bg-surface/45">
           {models.map((m, idx) => (
-            <div key={idx} className="flex items-start sm:items-center gap-4 px-5 py-3.5 flex-wrap sm:flex-nowrap hover:bg-primary-surface/35 transition-colors">
-              <i
-                className={`ti ${m.icon} text-xl shrink-0`}
-                style={{ color: m.accent }}
-                aria-hidden="true"
-              />
+            <div key={idx} className="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-4 px-4 sm:px-5 py-3.5 hover:bg-primary-surface/35 transition-colors">
+              <div className="flex items-start sm:items-center gap-3.5 flex-1 min-w-0">
+                <i
+                  className={`ti ${m.icon} text-xl shrink-0 mt-0.5 sm:mt-0`}
+                  style={{ color: m.accent }}
+                  aria-hidden="true"
+                />
 
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <div className="text-xs md:text-sm font-bold text-txt-primary font-mono">{m.name}</div>
-                  {m.active ? (
-                    <span className="text-[9px] font-bold uppercase tracking-wider bg-status-success-surface text-status-success px-2 py-0.5 rounded-full">
-                      Active
-                    </span>
-                  ) : (
-                    <span className="text-[9px] font-bold uppercase tracking-wider bg-surface border border-border-subtle text-txt-muted px-2 py-0.5 rounded-full">
-                      Disabled
-                    </span>
-                  )}
-                </div>
-                <div className="flex gap-4 mt-1 flex-wrap">
-                  <span className="text-[11px] text-txt-muted">Latency: <strong className="text-txt-primary font-mono">{m.lat}</strong></span>
-                  <span className="text-[11px] text-txt-muted">Throughput: <strong className="text-txt-primary font-mono">{m.fps}</strong></span>
-                  <span className="text-[11px] text-primary font-mono font-semibold">{m.prov}</span>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <div className="text-xs md:text-sm font-bold text-txt-primary font-mono break-words">{m.name}</div>
+                    {m.active ? (
+                      <span className="text-[9px] font-bold uppercase tracking-wider bg-status-success-surface text-status-success px-2 py-0.5 rounded-full">
+                        Active
+                      </span>
+                    ) : (
+                      <span className="text-[9px] font-bold uppercase tracking-wider bg-surface border border-border-subtle text-txt-muted px-2 py-0.5 rounded-full">
+                        Disabled
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 mt-1">
+                    <span className="text-[11px] text-txt-muted">Latency: <strong className="text-txt-primary font-mono">{m.lat}</strong></span>
+                    <span className="text-[11px] text-txt-muted">Throughput: <strong className="text-txt-primary font-mono">{m.fps}</strong></span>
+                    <span className="text-[11px] text-primary font-mono font-semibold">{m.prov}</span>
+                  </div>
                 </div>
               </div>
 
-              <div className="text-[9.5px] font-bold tracking-wider uppercase px-3 py-1 rounded-full bg-surface/75 text-txt-muted border border-border-subtle shrink-0 self-start sm:self-center font-mono">
+              <div className="text-[9.5px] font-bold tracking-wider uppercase px-3 py-1 rounded-full bg-surface/75 text-txt-muted border border-border-subtle w-fit shrink-0 self-start sm:self-center font-mono">
                 {m.stage}
               </div>
             </div>
