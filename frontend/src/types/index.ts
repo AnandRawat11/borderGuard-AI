@@ -35,6 +35,7 @@ export interface Camera {
 
 export interface Alert {
   id: string;
+  siteId?: string;
   type: AlertType;
   sev: AlertSeverity;
   camId: string;

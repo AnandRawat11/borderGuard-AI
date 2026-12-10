@@ -544,31 +544,35 @@ async def on_startup():
 
     # Auto-initialize workers for any RTSP cameras registered in DB
     active_worker_cams = set()
+    online_db_cam_ids = set()
     fixture_path = os.path.join(os.path.dirname(__file__), "..", "fixtures", "test_crossing.mp4")
     is_dev_mode = os.getenv("IBVAP_ENV", "development").lower() != "production"
     try:
         startup_db = next(get_db())
         try:
-            rtsp_cams = startup_db.query(models.Camera).filter(models.Camera.rtsp_url != None, models.Camera.rtsp_url != "").all()
-            for rc in rtsp_cams:
-                url = (rc.rtsp_url or "").strip()
+            all_cams = startup_db.query(models.Camera).all()
+            for cam_row in all_cams:
+                if cam_row.online:
+                    online_db_cam_ids.add(cam_row.id)
+                url = (cam_row.rtsp_url or "").strip()
+                if not url:
+                    continue
                 if is_dev_mode and url == "rtsp://192.168.1.120:554/stream1" and os.path.exists(fixture_path):
                     continue
-                if rc.online and url:
-                    video_stream.get_or_create_worker(rc.id, url)
-                    active_worker_cams.add(rc.id)
+                if cam_row.online:
+                    video_stream.get_or_create_worker(cam_row.id, url)
+                    active_worker_cams.add(cam_row.id)
         finally:
             startup_db.close()
     except Exception as init_err:
         logger.warning(f"Failed to auto-start RTSP camera workers on startup: {init_err}")
 
-    # Start deterministic capture worker for non-webcam demo cameras without an active RTSP stream.
-    # cam-1 is bound to the browser webcam in showcase mode; starting a duplicate fixture worker
-    # on cam-1 doubles CPU load unless IBVAP_ALL_CAM_FIXTURES=true is explicitly set.
+    # Start deterministic capture worker only for active DB cameras (avoid burning CPU on deleted/absent fixtures)
     if os.path.exists(fixture_path):
-        demo_fixture_cams = ("cam-1", "cam-2") if os.getenv("IBVAP_ALL_CAM_FIXTURES", "false").lower() == "true" else ("cam-2",)
+        all_fixtures_mode = os.getenv("IBVAP_ALL_CAM_FIXTURES", "false").lower() == "true"
+        demo_fixture_cams = ("cam-1", "cam-2") if all_fixtures_mode else ("cam-2",)
         for demo_cam_id in demo_fixture_cams:
-            if demo_cam_id not in active_worker_cams:
+            if demo_cam_id not in active_worker_cams and (all_fixtures_mode or demo_cam_id in online_db_cam_ids):
                 video_stream.get_or_create_worker(demo_cam_id, fixture_path)
 
     # Synthetic periodic events are opt-in. Detector-backed camera workers
@@ -1492,7 +1496,7 @@ def list_cameras(
     if site_id:
         security.validate_site_access(user_payload, site_id)
 
-    q = db.query(models.Camera)
+    q = db.query(models.Camera).filter(~models.Camera.id.like("local-%"))
     allowed_sites = user_payload.get("site_ids", ["*"])
     if "*" not in allowed_sites:
         q = q.filter(models.Camera.site_id.in_(allowed_sites))
@@ -1961,7 +1965,27 @@ async def create_alert(
 ):
     cam = db.query(models.Camera).filter(models.Camera.id == body.cam_id).first()
     if not cam:
-        raise HTTPException(status_code=404, detail="Unknown camera id")
+        if body.cam_id.startswith("local-"):
+            site_id_val = body.site_id or "site-alpha"
+            security.validate_site_access(user_payload, site_id_val)
+            cam = models.Camera(
+                id=body.cam_id,
+                site_id=site_id_val,
+                name=body.cam_name or body.cam_id,
+                location=body.location or "Local Browser Feed",
+                online=False,
+                priority="Medium",
+                fps=0,
+                night=False,
+                scene="fence",
+                geo="LOCAL",
+                anchor={"left": 40, "top": 40, "w": 20, "h": 30},
+                rtsp_url="",
+            )
+            db.add(cam)
+            db.flush()
+        else:
+            raise HTTPException(status_code=404, detail="Unknown camera id")
 
     site_id = cam.site_id or body.site_id or "site-alpha"
     security.validate_site_access(user_payload, site_id)

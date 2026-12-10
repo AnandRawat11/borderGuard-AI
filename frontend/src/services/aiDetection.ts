@@ -10,7 +10,7 @@ export function getCocoSsdStatus(): ClientDetectorStatus {
   return detectorStatus;
 }
 
-export async function loadCocoSsdModel(timeoutMs = 12000): Promise<cocoSsd.ObjectDetection | null> {
+export async function loadCocoSsdModel(timeoutMs = 25000): Promise<cocoSsd.ObjectDetection | null> {
   if (!modelPromise) {
     detectorStatus = 'loading';
     modelPromise = (async () => {

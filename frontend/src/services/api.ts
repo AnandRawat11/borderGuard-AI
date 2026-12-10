@@ -670,6 +670,9 @@ export const api = {
     const payload = {
       type: alert.type,
       camId: alert.camId,
+      camName: alert.camName,
+      location: alert.location,
+      siteId: alert.siteId,
       detail: alert.detail,
       confidence: alert.confidence,
       trackId: alert.trackId,
@@ -684,7 +687,13 @@ export const api = {
       headers,
       body: JSON.stringify(payload)
     });
-    if (!res.ok) throw new Error('Failed to save alert');
+    if (!res.ok) {
+      const errData = await res.json().catch(() => null);
+      const detail = typeof errData?.detail === 'string'
+        ? errData.detail
+        : errData?.detail?.error || errData?.message || `Failed to save alert (${res.status})`;
+      throw new Error(detail);
+    }
     const saved = await res.json();
     return {
       ...saved,

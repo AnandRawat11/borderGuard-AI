@@ -29,6 +29,7 @@ except Exception:
 os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp|stimeout;5000000|threads;1")
 
 logger = logging.getLogger("ibvap.video")
+_detector_lock = threading.Lock()
 
 
 def _mask_uri(uri: str) -> str:
@@ -263,7 +264,7 @@ class VideoCaptureWorker:
         self.session_factory = session_factory or SessionLocal
         self.queue = BoundedFrameQueue(maxsize=max_queue_size)
         self.tracker = ObjectTracker(cam_id)
-        self.detector = YOLODetector()
+        self.detector = get_detector_instance()
         
         self.running = False
         self.cap = None
@@ -279,7 +280,11 @@ class VideoCaptureWorker:
         self.last_detector_error: Optional[str] = None
         self.processed_frames = 0
         self.night_mode = False
-        self.inference_stride = max(1, int(os.getenv("IBVAP_INFERENCE_STRIDE", "2")))
+        self.max_capture_fps = max(2.0, float(os.getenv("IBVAP_STREAM_MAX_FPS", "15")))
+        self.inference_stride = max(1, int(os.getenv("IBVAP_INFERENCE_STRIDE", "4")))
+        self.min_inference_interval = max(0.05, float(os.getenv("IBVAP_MIN_INFERENCE_INTERVAL", "0.25")))
+        self._last_inference_at = 0.0
+        self._next_inference_at = 0.0
         
         self._capture_thread: Optional[threading.Thread] = None
         self._process_thread: Optional[threading.Thread] = None
@@ -400,8 +405,8 @@ class VideoCaptureWorker:
                         src_fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
                     except Exception:
                         src_fps = 0.0
-                target_fps = max(5.0, min(src_fps if src_fps > 0.0 else 30.0, 30.0))
-                frame_interval = 1.0 / target_fps if is_local_file else 0.01
+                target_fps = max(5.0, min(src_fps if src_fps > 0.0 else self.max_capture_fps, self.max_capture_fps))
+                frame_interval = 1.0 / target_fps if is_local_file else (1.0 / self.max_capture_fps)
 
                 while self.running and cap.isOpened():
                     loop_t0 = time.time()
@@ -463,7 +468,7 @@ class VideoCaptureWorker:
             try:
                 item = self.queue.pop()
                 if item is None:
-                    time.sleep(0.01)
+                    time.sleep(0.02)
                     continue
 
                 frame, frame_ts = item
@@ -476,9 +481,14 @@ class VideoCaptureWorker:
                     self.last_frame_bytes = buf.tobytes()
 
                 is_local_fixture = bool(self.source_uri and os.path.exists(self.source_uri))
-                run_inference = (self.processed_frames % self.inference_stride == 0)
+                now_inf = time.time()
+                run_inference = (
+                    (self.processed_frames % self.inference_stride == 0)
+                    and (now_inf >= self._next_inference_at)
+                )
 
                 if run_inference:
+                    self._last_inference_at = now_inf
                     # Run detector — distinguish real inference from failure/unavailability
                     t0 = time.time()
                     detections: List[Dict[str, Any]] = []
@@ -486,10 +496,11 @@ class VideoCaptureWorker:
 
                     if self.detector.is_loaded:
                         try:
-                            detections = self.detector.detect(
-                                frame,
-                                low_light_enhance=True if self.night_mode else None,
-                            )
+                            with _detector_lock:
+                                detections = self.detector.detect(
+                                    frame,
+                                    low_light_enhance=True if self.night_mode else None,
+                                )
                             self.last_detector_error = None
                             if self.last_error and self.last_error.startswith("Detector "):
                                 self.last_error = None
@@ -530,7 +541,10 @@ class VideoCaptureWorker:
                                     "provenance": "simulation",
                                 })
 
-                    self.inference_latency_ms = round((time.time() - t0) * 1000.0, 1)
+                    inf_elapsed_s = time.time() - t0
+                    self.inference_latency_ms = round(inf_elapsed_s * 1000.0, 1)
+                    # Adaptive duty-cycle cooling: guarantee CPU headroom after slow ONNX passes
+                    self._next_inference_at = time.time() + max(self.min_inference_interval, inf_elapsed_s * 1.5)
 
                     # Update object tracker in 0-100% image-plane coordinates
                     tracker_dets = _detections_to_tracker_input(detections, w, h)
@@ -969,8 +983,9 @@ def process_single_frame(
 
     if detector.is_loaded:
         try:
-            detections = detector.detect(frame, low_light_enhance=enhance_opt)
-            low_light_applied = bool(getattr(detector, "last_low_light_applied", False))
+            with _detector_lock:
+                detections = detector.detect(frame, low_light_enhance=enhance_opt)
+                low_light_applied = bool(getattr(detector, "last_low_light_applied", False))
         except Exception as det_err:
             detector_available = False
             detector_error = str(det_err)

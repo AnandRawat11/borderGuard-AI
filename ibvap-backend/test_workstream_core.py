@@ -775,5 +775,16 @@ class TestIoU(unittest.TestCase):
         self.assertAlmostEqual(compute_iou([10, 10, -5, 10], [10, 10, 20, 20]), 0.0)
 
 
+class TestCPUGuardHardening(unittest.TestCase):
+    def test_workers_share_singleton_detector_and_enforce_duty_cycle_pacing(self):
+        w1 = VideoCaptureWorker("cam-cpu-1", "rtsp://10.0.0.10:554/stream")
+        w2 = VideoCaptureWorker("cam-cpu-2", "rtsp://10.0.0.11:554/stream")
+        self.assertIs(w1.detector, w2.detector)
+        self.assertGreaterEqual(w1.inference_stride, 4)
+        self.assertGreaterEqual(w1.min_inference_interval, 0.25)
+        self.assertLessEqual(w1.max_capture_fps, 15.0)
+        self.assertLessEqual(cv2.getNumThreads(), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

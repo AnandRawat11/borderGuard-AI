@@ -153,6 +153,8 @@ class AlertOut(CamelModel):
 class AlertCreate(CamelModel):
     type: str
     cam_id: str
+    cam_name: Optional[str] = None
+    location: Optional[str] = None
     site_id: Optional[str] = "site-alpha"
     detail: str
     confidence: Optional[int] = None

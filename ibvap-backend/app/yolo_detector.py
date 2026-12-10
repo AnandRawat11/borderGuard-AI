@@ -11,6 +11,11 @@ import os
 from typing import List, Dict, Any, Optional, Tuple
 
 try:
+    cv2.setNumThreads(1)
+except Exception:
+    pass
+
+try:
     from .analytics_config import (
         WEAPON_POTENTIAL_THRESHOLD,
         LOW_LIGHT_ENHANCE_ENABLED,
@@ -133,9 +138,10 @@ class YOLODetector:
                 opts = ort.SessionOptions()
                 opts.log_severity_level = 3
                 opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-                # Keep CPU threading bounded while unlocking >=10 FPS single-stream CPU inference
-                default_threads = str(min(4, max(2, os.cpu_count() or 2)))
-                opts.intra_op_num_threads = int(os.getenv("IBVAP_ORT_THREADS", default_threads))
+                # Keep CPU threading strictly bounded so multi-camera or fallback inference never pegs 100% CPU
+                max_safe_threads = max(2, (os.cpu_count() or 2) // 2)
+                configured_threads = int(os.getenv("IBVAP_ORT_THREADS", str(min(2, max_safe_threads))))
+                opts.intra_op_num_threads = max(1, min(configured_threads, max_safe_threads))
                 opts.inter_op_num_threads = 1
                 self.session = ort.InferenceSession(
                     model_path,
