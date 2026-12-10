@@ -405,8 +405,11 @@ class VideoCaptureWorker:
                         src_fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
                     except Exception:
                         src_fps = 0.0
-                target_fps = max(5.0, min(src_fps if src_fps > 0.0 else self.max_capture_fps, self.max_capture_fps))
-                frame_interval = 1.0 / target_fps if is_local_file else (1.0 / self.max_capture_fps)
+                if is_local_file:
+                    target_fps = max(5.0, min(src_fps if src_fps > 0.0 else 25.0, 30.0))
+                    frame_interval = 1.0 / target_fps
+                else:
+                    frame_interval = 1.0 / self.max_capture_fps
 
                 while self.running and cap.isOpened():
                     loop_t0 = time.time()
@@ -482,10 +485,8 @@ class VideoCaptureWorker:
 
                 is_local_fixture = bool(self.source_uri and os.path.exists(self.source_uri))
                 now_inf = time.time()
-                run_inference = (
-                    (self.processed_frames % self.inference_stride == 0)
-                    and (now_inf >= self._next_inference_at)
-                )
+                stride_hit = (self.processed_frames % self.inference_stride == 0)
+                run_inference = stride_hit and (True if is_local_fixture else (now_inf >= self._next_inference_at))
 
                 if run_inference:
                     self._last_inference_at = now_inf
