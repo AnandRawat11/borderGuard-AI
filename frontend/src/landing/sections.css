@@ -153,13 +153,24 @@
 .ib-modal-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  border: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  background: transparent;
+}
+.ib-modal-backdrop::backdrop {
   background: rgba(23, 27, 41, 0.45);
   backdrop-filter: blur(6px);
+}
+.ib-modal-backdrop[open] {
   display: grid;
   place-items: center;
   padding: 20px;
 }
+html:has(.ib-modal-backdrop[open]) { overflow: hidden; }
 .ib-modal-card {
   width: min(580px, 100%);
   max-height: min(85vh, 680px);

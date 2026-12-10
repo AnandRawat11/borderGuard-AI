@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { supportDraft } from '../components/Contact/supportDraft';
 import { Brand, Launch } from './navigation';
 
 const capabilities = [
@@ -75,21 +76,26 @@ type InfoDoc = 'privacy' | 'terms' | 'contact';
 
 export function Footer() {
   const [modalDoc, setModalDoc] = useState<InfoDoc | null>(null);
-  const [sent, setSent] = useState(false);
+  const [draft, setDraft] = useState('');
+  const dialog = useRef<HTMLDialogElement>(null);
+  const opener = useRef<HTMLAnchorElement | null>(null);
 
   useEffect(() => {
-    if (!modalDoc) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setModalDoc(null);
+    const element = dialog.current;
+    if (!modalDoc || !element) return;
+    element.showModal();
+    const trigger = opener.current;
+    return () => {
+      element.close();
+      trigger?.focus({ preventScroll: true });
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
   }, [modalDoc]);
 
   const openModal = (doc: InfoDoc) => (e: React.MouseEvent<HTMLAnchorElement>) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
     e.preventDefault();
-    setSent(false);
+    opener.current = e.currentTarget;
+    setDraft('');
     setModalDoc(doc);
   };
 
@@ -105,7 +111,25 @@ export function Footer() {
     </div></footer>
 
     {modalDoc && (
-      <div className="ib-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="ib-footer-modal-title"
+      <dialog ref={dialog} className="ib-modal-backdrop" aria-labelledby="ib-footer-modal-title"
+        onKeyDown={event => {
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            setModalDoc(null);
+          } else if (event.key === 'Tab') {
+            const items = event.currentTarget.querySelectorAll<HTMLElement>('button:enabled,a[href],input:enabled,textarea:enabled');
+            const first = items[0];
+            const last = items[items.length - 1];
+            if (event.shiftKey && document.activeElement === first) {
+              event.preventDefault();
+              last.focus();
+            } else if (!event.shiftKey && document.activeElement === last) {
+              event.preventDefault();
+              first.focus();
+            }
+          }
+        }}
+        onCancel={() => setModalDoc(null)}
         onClick={e => { if (e.target === e.currentTarget) setModalDoc(null); }}>
         <div className="ib-modal-card">
           <div className="ib-modal-head">
@@ -137,21 +161,18 @@ export function Footer() {
             {modalDoc === 'contact' && (
               <>
                 <p><strong>Operations Desk:</strong> <a href="mailto:ops@ibvap.gov.in">ops@ibvap.gov.in</a> · <a href="tel:+911800123456">+91 1800 123 456</a></p>
-                {sent ? (
-                  <p className="ib-modal-success">Transmission noted for Border Operations Center. Use the dashboard console to inspect live telemetry.</p>
-                ) : (
-                  <form className="ib-modal-form" onSubmit={e => { e.preventDefault(); setSent(true); }}>
-                    <input required placeholder="Operator Name / Call Sign" aria-label="Your name" />
-                    <input required type="email" placeholder="Operational Email" aria-label="Email address" />
-                    <textarea required rows={3} placeholder="Deployment inquiry or feedback..." aria-label="Message" />
-                    <button type="submit" className="ib-button ib-primary ib-small">Send Inquiry</button>
-                  </form>
-                )}
+                <form className="ib-modal-form" onChange={() => setDraft('')} onSubmit={e => { e.preventDefault(); setDraft(supportDraft(e.currentTarget)); }}>
+                  <input required name="name" placeholder="Operator Name / Call Sign" aria-label="Your name" />
+                  <input required name="email" type="email" placeholder="Operational Email" aria-label="Email address" />
+                  <textarea required name="message" rows={3} placeholder="Deployment inquiry or feedback..." aria-label="Message" />
+                  <button type="submit" className="ib-button ib-primary ib-small">Prepare email</button>
+                </form>
+                {draft && <p role="status" className="ib-modal-success">Your draft is ready. <a href={draft}>Open in your email app</a> to send it.</p>}
               </>
             )}
           </div>
         </div>
-      </div>
+      </dialog>
     )}
   </>;
 }

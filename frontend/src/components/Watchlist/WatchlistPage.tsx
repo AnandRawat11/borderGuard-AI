@@ -3,6 +3,7 @@ import { api } from '../../services/api';
 import { WatchlistEntry } from '../../types';
 import { useApp } from '../../context/AppContext';
 import { SpatialOverlay } from '../Spatial/MotionPrimitives';
+import { PageHeader } from '../PageHeader';
 
 const DEFAULT_SITE_ID = 'site-alpha';
 
@@ -119,15 +120,11 @@ export const WatchlistPage: React.FC = () => {
   };
 
   return (
-    <div className="flex-1 overflow-y-auto px-4 md:px-8 py-6 max-w-[1300px] w-full mx-auto space-y-5 bg-transparent">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-        <div>
-          <div className="text-[11px] font-medium text-txt-muted">Operations / Identity references</div>
-          <h1 className="text-2xl md:text-[26px] font-extrabold tracking-tight text-txt-primary font-display mt-0.5 leading-tight">
-            Watchlist references
-          </h1>
-        </div>
-
+    <div className="flex-1 overflow-y-auto px-5 md:px-8 py-5 md:py-6 max-w-[1560px] w-full mx-auto space-y-5 bg-transparent">
+      <PageHeader
+        icon="ti-fingerprint"
+        title="Watchlist references"
+      >
         <div ref={infoRef} className="relative flex items-center gap-2 shrink-0">
           <span className="inline-flex items-center gap-1.5 rounded-full border border-primary-border bg-primary-surface/80 px-3 py-1 text-xs font-bold text-primary">
             <span className="w-1.5 h-1.5 rounded-full bg-primary" />
@@ -158,7 +155,7 @@ export const WatchlistPage: React.FC = () => {
             </SpatialOverlay>
           )}
         </div>
-      </div>
+      </PageHeader>
 
       {!currentUser?.accessToken && !canManage && (
         <div className="spatial-operational rounded-[10px] border-amber-300/70 bg-status-warning-surface/90 px-4 py-3 text-sm font-semibold text-status-warning flex items-center gap-2">

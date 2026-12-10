@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
+import { PageHeader } from '../PageHeader';
 import { api } from '../../services/api';
 import { FeatureFlag } from '../../types';
 
@@ -61,19 +62,16 @@ export const FeatureControlsPage: React.FC = () => {
   };
 
   return (
-    <div className="flex-1 overflow-y-auto px-4 md:px-8 py-6 max-w-[1300px] w-full mx-auto space-y-5 bg-transparent">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-        <div>
-          <div className="text-[11px] font-medium text-txt-muted">System / Operational controls</div>
-          <h1 className="text-2xl md:text-[26px] font-extrabold tracking-tight text-txt-primary font-display mt-0.5 leading-tight">
-            Feature controls
-          </h1>
-        </div>
+    <div className="flex-1 overflow-y-auto px-5 md:px-8 py-5 md:py-6 max-w-[1560px] w-full mx-auto space-y-5 bg-transparent">
+      <PageHeader
+        icon="ti-adjustments-horizontal"
+        title="Feature controls"
+      >
         <span className="inline-flex items-center gap-1.5 rounded-full border border-status-warning-border bg-status-warning-surface/85 px-3 py-1 text-xs font-bold text-status-warning shrink-0">
           <i className="ti ti-shield-lock text-sm" aria-hidden="true" />
           <span>Administrator permission required for changes</span>
         </span>
-      </div>
+      </PageHeader>
 
       {!currentUser?.accessToken && !currentUser?.role && (
         <div className="spatial-operational rounded-[10px] border-status-warning-border bg-status-warning-surface/90 px-4 py-3 text-sm font-semibold text-status-warning flex items-center gap-2">

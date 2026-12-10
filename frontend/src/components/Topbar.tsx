@@ -3,28 +3,25 @@ import { useApp } from '../context/AppContext';
 import { BrandLogo } from './BrandLogo';
 import { SpatialOverlay } from './Spatial/MotionPrimitives';
 
-const PAGE_META: Record<string, { section: string; label: string; icon: string }> = {
-  dashboard: { section: 'Workspace', label: 'Command Overview', icon: 'ti-layout-dashboard' },
-  monitor: { section: 'Surveillance', label: 'Live Monitor', icon: 'ti-video' },
-  camgrid: { section: 'Surveillance', label: 'Camera Feeds', icon: 'ti-device-cctv' },
-  alerts: { section: 'Surveillance', label: 'Alert Feed', icon: 'ti-bell-ringing' },
-  vault: { section: 'Workspace', label: 'Evidence Vault', icon: 'ti-archive' },
-  analytics: { section: 'Workspace', label: 'Event Timeline', icon: 'ti-history' },
-  models: { section: 'System', label: 'Audit & Access', icon: 'ti-shield-lock' },
-  watchlist: { section: 'System', label: 'Watchlist References', icon: 'ti-fingerprint' },
-  features: { section: 'System', label: 'Feature Controls', icon: 'ti-adjustments-horizontal' },
-  'cam-config': { section: 'Configuration', label: 'Cameras & Rules', icon: 'ti-settings' },
-  'dashboard-settings': { section: 'System', label: 'Dashboard Config', icon: 'ti-adjustments' },
-  'ai-investigation': { section: 'Intelligence', label: 'Incident Investigation', icon: 'ti-brain' },
-  'ai-briefing': { section: 'Intelligence', label: 'Surveillance Briefing', icon: 'ti-file-report' },
-  contact: { section: 'Support', label: 'Tactical Support', icon: 'ti-phone' },
-  privacy: { section: 'Legal', label: 'Privacy Protocol', icon: 'ti-shield-lock' },
-  terms: { section: 'Legal', label: 'Security Charter', icon: 'ti-license' },
-};
+const istTime = new Intl.DateTimeFormat('en-IN', {
+  timeZone: 'Asia/Kolkata', hourCycle: 'h23', hour: '2-digit', minute: '2-digit', second: '2-digit',
+});
+
+function HeaderClock() {
+  const [time, setTime] = useState(() => istTime.format(new Date()));
+  useEffect(() => {
+    const interval = window.setInterval(() => setTime(istTime.format(new Date())), 1000);
+    return () => window.clearInterval(interval);
+  }, []);
+  return (
+    <div className="hidden xl:flex items-center h-8 font-mono text-[11.5px] font-semibold text-txt-secondary bg-surface/65 border border-border-default px-2.5 rounded-[9px] tabular-nums">
+      {time} <span className="text-[10px] text-txt-muted ml-1">IST</span>
+    </div>
+  );
+}
 
 export const Topbar: React.FC = () => {
   const {
-    currentPage,
     goToPage,
     alerts,
     armed,
@@ -33,6 +30,9 @@ export const Topbar: React.FC = () => {
     currentUser,
     switchRoleDemo,
     demoMode,
+    apiAvailable,
+    websocketConnected,
+    detectorEngine,
     toggleMobileMenu,
     theme,
     toggleTheme,
@@ -51,7 +51,6 @@ export const Topbar: React.FC = () => {
     logout
   } = useApp();
 
-  const [timeStr, setTimeStr] = useState<string>('--:--:--');
   const [notificationsOpen, setNotificationsOpen] = useState<boolean>(false);
   const [voiceOpen, setVoiceOpen] = useState<boolean>(false);
   const [profileOpen, setProfileOpen] = useState<boolean>(() => window.location.hash === '#sign-in');
@@ -67,16 +66,7 @@ export const Topbar: React.FC = () => {
   const profileRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const tick = () => {
-      setTimeStr(new Date().toLocaleTimeString('en-IN', { hour12: false }));
-    };
-    tick();
-    const interval = setInterval(tick, 1000);
-    return () => clearInterval(interval);
-  }, []);
-
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
+    const handleClickOutside = (e: MouseEvent | FocusEvent) => {
       if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
         setNotificationsOpen(false);
       }
@@ -89,15 +79,19 @@ export const Topbar: React.FC = () => {
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        const activeMenu = [notifRef, voiceRef, profileRef].find(ref => ref.current?.contains(document.activeElement));
+        activeMenu?.current?.querySelector('button')?.focus();
         setNotificationsOpen(false);
         setVoiceOpen(false);
         setProfileOpen(false);
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('focusin', handleClickOutside);
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('focusin', handleClickOutside);
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, []);
@@ -141,15 +135,13 @@ export const Topbar: React.FC = () => {
     }
   };
 
-  const currentMeta = PAGE_META[currentPage] || { section: 'Operations', label: 'Command Console', icon: 'ti-layout-dashboard' };
-
   return (
-    <header className="h-[68px] shrink-0 topbar spatial-glass-nav text-txt-primary flex items-center px-2 sm:px-4 lg:px-7 gap-1 sm:gap-2 lg:gap-5 select-none z-30 relative border-b border-border-default">
+    <header className="h-[56px] shrink-0 topbar spatial-glass-nav text-txt-primary flex items-center px-3 sm:px-4 lg:px-6 gap-2 sm:gap-3 select-none z-30 relative border-b border-border-default">
       {/* Mobile Drawer Button & Brand */}
       <div className="flex flex-1 md:hidden items-center gap-1.5 min-w-0">
         <button
           onClick={toggleMobileMenu}
-          className="p-1.5 rounded-[10px] text-txt-secondary hover:text-primary hover:bg-primary-surface/70 transition-colors cursor-pointer shrink-0"
+          className="p-1.5 rounded-[9px] text-txt-secondary hover:text-primary hover:bg-primary-surface/70 transition-colors cursor-pointer shrink-0"
           aria-label="Open mobile navigation"
         >
           <i className="ti ti-menu-2 text-xl" />
@@ -167,31 +159,42 @@ export const Topbar: React.FC = () => {
         </a>
       </div>
 
-      {/* Desktop Context Breadcrumbs */}
-      <div className="hidden md:flex items-center gap-2 text-xs text-txt-muted select-none">
-        <span className="font-medium text-txt-muted/75">{currentMeta.section}</span>
-        <span className="text-txt-muted/40 text-[10px]">/</span>
-        <div className="flex items-center gap-1.5 font-bold text-txt-primary">
-          <i className={`ti ${currentMeta.icon} text-primary text-sm`} />
-          <span>{currentMeta.label}</span>
+      {/* Left: Calm Compact System Health Pill */}
+      <div className="hidden md:flex items-center">
+        <div
+          className="h-8 inline-flex items-center gap-2 px-2.5 rounded-[9px] border border-border-default bg-surface/55 text-[11px] font-semibold text-txt-secondary"
+          title={`Backend API: ${apiAvailable ? 'Connected' : 'Offline'} · WebSocket: ${websocketConnected ? 'Live' : 'Disconnected'} · AI: ${detectorEngine}`}
+        >
+          <span className={`w-2 h-2 rounded-full shrink-0 ${
+            apiAvailable
+              ? websocketConnected
+                ? 'bg-emerald-500 animate-pulse'
+                : 'bg-emerald-500'
+              : 'bg-amber-500'
+          }`} />
+          <span className="text-txt-primary">
+            {apiAvailable ? 'System Online' : 'Local Edge Mode'}
+          </span>
+          <span className="hidden lg:inline text-txt-muted/70 font-normal">·</span>
+          <span className="hidden lg:inline font-mono text-[10.5px] text-txt-muted truncate max-w-[145px]">
+            {detectorEngine}
+          </span>
         </div>
       </div>
 
       {/* Center Spacer */}
       <div className="hidden md:block flex-1" />
 
-      {/* Right Controls */}
-      <div className="flex items-center gap-0.5 sm:gap-1 lg:gap-2.5 shrink-0">
+      {/* Right Controls (Uniform 32px height grouped with subtle dividers) */}
+      <div className="flex items-center gap-1.5 shrink-0">
         {/* Live Clock */}
-        <div className="hidden xl:block font-mono text-xs font-semibold text-txt-secondary bg-surface/65 border border-border-default px-2.5 py-1 rounded-[10px] tabular-nums">
-          {timeStr} <span className="text-[10px] text-txt-muted">IST</span>
-        </div>
+        <HeaderClock />
 
         {/* Armed / Standby Toggle */}
         <button
           onClick={toggleArmed}
           aria-label={armed ? "Disarm system" : "Arm system"}
-          className={`flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1 rounded-[10px] text-[11px] sm:text-xs font-bold transition-all border shrink-0 ${armed
+          className={`h-8 flex items-center gap-1.5 px-2.5 sm:px-3 rounded-[9px] text-[11px] sm:text-xs font-bold transition-all border shrink-0 cursor-pointer ${armed
             ? 'bg-status-success-surface/90 text-status-success border-status-success-border'
             : 'bg-status-warning-surface/90 text-status-warning border-status-warning-border'
             }`}
@@ -204,7 +207,7 @@ export const Topbar: React.FC = () => {
         {demoMode && (
           <button
             onClick={triggerWeaponDemo}
-            className="hidden md:flex items-center gap-1 px-2.5 py-1 rounded-[10px] bg-status-danger-surface/90 hover:bg-status-danger-surface text-status-danger border border-status-danger-border text-xs font-bold transition-all cursor-pointer"
+            className="hidden md:flex h-8 items-center gap-1 px-2.5 rounded-[9px] bg-status-danger-surface/90 hover:bg-status-danger-surface text-status-danger border border-status-danger-border text-xs font-bold transition-all cursor-pointer"
             title="Simulate immediate boundary weapon breach (or press 'K')"
           >
             <i className="ti ti-shield-exclamation text-sm" />
@@ -212,10 +215,12 @@ export const Topbar: React.FC = () => {
           </button>
         )}
 
+        <div className="hidden sm:block h-5 w-px bg-border-default/80 mx-0.5" aria-hidden="true" />
+
         {/* Sound Toggle */}
         <button
           onClick={toggleSound}
-          className={`p-2 rounded-[10px] hover:bg-primary-surface/70 transition-colors cursor-pointer ${soundEnabled ? 'text-primary' : 'text-txt-muted'
+          className={`w-8 h-8 rounded-[9px] flex items-center justify-center hover:bg-primary-surface/70 transition-colors cursor-pointer ${soundEnabled ? 'text-primary' : 'text-txt-muted'
             }`}
           title={soundEnabled ? 'Sound Enabled' : 'Sound Muted'}
           aria-label="Toggle Sound Alerts"
@@ -228,11 +233,12 @@ export const Topbar: React.FC = () => {
           <button
             id="topbar-voice-btn"
             onClick={() => setVoiceOpen(prev => !prev)}
-            className={`relative p-2 rounded-[10px] hover:bg-primary-surface/70 transition-colors cursor-pointer ${
+            className={`relative w-8 h-8 rounded-[9px] flex items-center justify-center hover:bg-primary-surface/70 transition-colors cursor-pointer ${
               voiceSupported && voiceEnabled && soundEnabled ? 'text-primary' : 'text-txt-muted'
             }`}
             title={voiceEnabled ? `Voice Warnings On (${voiceLanguage.toUpperCase()})` : 'Voice Warnings Paused'}
             aria-label="Voice Warning Settings"
+            aria-expanded={voiceOpen}
           >
             <i className="ti ti-radio text-base" />
             {voiceSupported && voiceEnabled && soundEnabled && (
@@ -349,8 +355,9 @@ export const Topbar: React.FC = () => {
         <div ref={notifRef} className="relative">
           <button
             onClick={() => setNotificationsOpen(prev => !prev)}
-            className="relative p-2 rounded-[10px] hover:bg-primary-surface/70 text-txt-secondary hover:text-primary transition-colors"
+            className="relative w-8 h-8 rounded-[9px] flex items-center justify-center hover:bg-primary-surface/70 text-txt-secondary hover:text-primary transition-colors cursor-pointer"
             aria-label={`Notifications: ${unreviewedAlerts.length} unread`}
+            aria-expanded={notificationsOpen}
           >
             <i className="ti ti-bell text-base" />
             {criticalCount > 0 && (
@@ -415,21 +422,31 @@ export const Topbar: React.FC = () => {
         {/* Theme Toggle Button */}
         <button
           onClick={toggleTheme}
-          className="p-2 rounded-[10px] hover:bg-primary-surface/70 text-txt-secondary hover:text-primary transition-colors"
+          className="w-8 h-8 rounded-[9px] flex items-center justify-center hover:bg-primary-surface/70 text-txt-secondary hover:text-primary transition-colors cursor-pointer"
           title={theme === 'light' ? 'Switch to Dark Mode (Charcoal)' : 'Switch to Light Mode'}
           aria-label={theme === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode'}
         >
           <i className={`ti ${theme === 'light' ? 'ti-moon' : 'ti-sun'} text-base`} />
         </button>
 
+        <div className="hidden sm:block h-5 w-px bg-border-default/80 mx-0.5" aria-hidden="true" />
+
         {/* Officer Profile Avatar */}
         <div ref={profileRef} className="relative">
           <button
             onClick={() => setProfileOpen(prev => !prev)}
-            className="w-[34px] h-[34px] rounded-full bg-primary-surface/90 border border-primary-border text-primary flex items-center justify-center font-extrabold text-xs cursor-pointer hover:ring-2 hover:ring-primary-border transition-all"
+            className="h-8 px-1.5 rounded-full bg-surface/80 border border-border-default hover:border-primary-border text-txt-primary flex items-center gap-1.5 text-xs cursor-pointer transition-all"
             aria-label="Officer Profile & Role Menu"
+            aria-expanded={profileOpen}
           >
-            {currentUser?.username?.[0]?.toUpperCase() || 'OP'}
+            <span className="w-6 h-6 rounded-full bg-primary-surface text-primary flex items-center justify-center font-extrabold text-[11px]">
+              {currentUser?.username?.[0]?.toUpperCase() || 'OP'}
+            </span>
+            {currentUser && (
+              <span className="hidden xl:inline pr-1.5 font-semibold text-[11.5px] text-txt-secondary capitalize">
+                {currentUser.username}
+              </span>
+            )}
           </button>
 
           {profileOpen && (

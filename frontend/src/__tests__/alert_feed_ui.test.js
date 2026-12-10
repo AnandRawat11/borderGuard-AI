@@ -49,9 +49,11 @@ test('AlertFeedView preserves single-line toolbar structure and controls', () =>
   assert.match(alertFeed, /Alert service disconnected/);
   assert.match(alertFeed, /Authorized sign-in required/);
 
-  // Evidence vault remains untouched in AlertsLog wrapper
-  assert.match(alertsLog, /if \(mode !== 'vault'\) \{\s*return <AlertFeedView \/>;\s*\}/);
-  assert.match(alertsLog, /const VaultAlertsLog/);
+  // Unified Alert & Evidence Feed (Sidebar has single entry, AlertsLog delegates cleanly)
+  const sidebar = readSource('components/Sidebar.tsx');
+  assert.doesNotMatch(sidebar, /id:\s*'vault'/);
+  assert.match(alertsLog, /return <AlertFeedView \/>;/);
+  assert.match(alertFeed, /Evidence vault only/);
 });
 
 test('AlertFeedView avoids decorative boxes/descriptions and preserves security rules', () => {

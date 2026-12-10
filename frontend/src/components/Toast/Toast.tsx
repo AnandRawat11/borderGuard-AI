@@ -10,7 +10,7 @@ export const Toast: React.FC<ToastProps> = ({ notice, onDismiss }) => {
   useEffect(() => {
     const timer = window.setTimeout(onDismiss, 5000);
     return () => window.clearTimeout(timer);
-  }, [notice.message, onDismiss]);
+  }, [notice, onDismiss]);
 
   const isError = notice.type === 'error';
 
@@ -18,7 +18,7 @@ export const Toast: React.FC<ToastProps> = ({ notice, onDismiss }) => {
     <SpatialOverlay
       role="status"
       aria-label="System Notification"
-      className={`ui-popover spatial-glass-overlay fixed bottom-4 right-4 z-[500] max-w-[calc(100vw-2rem)] flex items-center gap-3 px-4 py-3 ${
+      className={`ui-popover spatial-glass-overlay fixed top-2 left-1/2 -translate-x-1/2 z-[500] max-w-[min(92vw,34rem)] flex items-center gap-2.5 px-3.5 py-2 shadow-elevated ${
         isError ? 'border-status-danger-border text-status-danger' : 'border-status-success-border text-status-success'
       }`}
     >

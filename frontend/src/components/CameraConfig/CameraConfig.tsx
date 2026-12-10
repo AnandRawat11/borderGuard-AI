@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useApp } from '../../context/AppContext';
+import { PageHeader } from '../PageHeader';
 import { ConfirmModal } from '../Modals/ConfirmModal';
 import { isWebcamCapable } from '../../utils/camera';
 import { api } from '../../services/api';
@@ -253,46 +254,37 @@ export const CameraConfig: React.FC = () => {
   const highPriorityCount = cams.filter(c => c.priority === 'High').length;
 
   return (
-    <div className="flex-1 h-full overflow-y-auto p-4 md:p-7 lg:p-9 max-w-[1550px] w-full mx-auto space-y-5 bg-transparent text-txt-primary">
-      {/* Header */}
-      <div>
-        <div className="text-[11px] text-txt-muted mb-1 flex items-center gap-1.5 font-medium">
-          <span>Configuration</span>
-          <span>/</span>
-          <span className="text-primary font-bold">Cameras &amp; Fence Rules</span>
-        </div>
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <h1 className="text-2xl md:text-[26px] font-extrabold tracking-tight text-txt-primary font-display m-0 leading-tight">
-              Cameras &amp; Fence Rules
-            </h1>
-            <p className="text-xs text-txt-muted m-0 mt-0.5">
-              Connect webcam or RTSP cameras and set virtual perimeter lines
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 min-w-0 xl:shrink-0">
-            <button
-              onClick={() => {
-                setProbeResult(null);
-                setProbeError(null);
-                setIsAddModalOpen(true);
-              }}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-[10px] text-white font-bold text-xs brand-button hover:-translate-y-0.5 transition-all cursor-pointer"
-            >
-              <i className="ti ti-plus" aria-hidden="true" />
-              <span>Add RTSP Node</span>
-            </button>
-            <button
-              onClick={() => goToPage('camgrid')}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-[10px] spatial-glass text-xs font-bold text-txt-primary hover:bg-surface/90 hover:-translate-y-0.5 transition-all"
-            >
-              <i className="ti ti-layout-grid" aria-hidden="true" />
-              <span>Open Video Wall</span>
-            </button>
-          </div>
-        </div>
-      </div>
+    <div className="flex-1 h-full overflow-y-auto px-5 md:px-8 py-5 md:py-6 max-w-[1560px] w-full mx-auto space-y-5 bg-transparent text-txt-primary">
+      <PageHeader
+        icon="ti-settings"
+        title="Cameras & rules"
+        subtitle="Connect webcam or RTSP cameras and set virtual perimeter lines"
+        badge={
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-surface/80 border border-border-default text-[11px] font-semibold text-txt-secondary">
+            <span>{onlineCount}/{cams.length} Active</span>
+            <span className="text-txt-muted">· {fenceRules.filter(r => r.enabled).length} Rules</span>
+          </span>
+        }
+      >
+        <button
+          onClick={() => goToPage('camgrid')}
+          className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[9px] spatial-glass text-xs font-semibold text-txt-primary hover:bg-surface/90 transition-colors cursor-pointer"
+        >
+          <i className="ti ti-layout-grid" aria-hidden="true" />
+          <span>Camera feeds</span>
+        </button>
+        <button
+          onClick={() => {
+            setProbeResult(null);
+            setProbeError(null);
+            setIsAddModalOpen(true);
+          }}
+          className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-[9px] text-white font-bold text-xs brand-button hover:-translate-y-0.5 transition-all cursor-pointer"
+        >
+          <i className="ti ti-plus" aria-hidden="true" />
+          <span>Add RTSP Node</span>
+        </button>
+      </PageHeader>
 
       {/* Unified Spatial Glass Statistics Strip */}
       <section className="spatial-stats-strip shrink-0" aria-label="Camera Topology Metrics">

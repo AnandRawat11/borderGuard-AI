@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useApp } from '../../context/AppContext';
+import { PageHeader } from '../PageHeader';
 import {
   getAgent37Settings,
   getSurveillanceBriefing,
@@ -87,20 +88,14 @@ export const AIBriefing: React.FC = () => {
     : 'LOCAL ANALYTICS';
 
   return (
-    <div className="flex-1 flex flex-col overflow-hidden bg-transparent">
-      {/* Frosted Header */}
-      <div className="spatial-glass-nav border-b border-border-default px-6 py-4 shrink-0">
-        <div className="flex items-center gap-2.5 max-w-[1200px] mx-auto">
-          <i className="ti ti-file-report text-primary text-lg" aria-hidden="true" />
-          <h1 className="text-[15px] font-bold font-display text-txt-primary tracking-tight">AI Surveillance Briefing</h1>
-          <div className="ml-auto flex items-center gap-2 text-[10px] font-bold text-primary bg-primary-surface/85 border border-primary-border/70 px-3 py-1 rounded-full">
+    <div className="flex-1 h-full overflow-y-auto px-5 md:px-8 py-5 md:py-6 max-w-[1560px] w-full mx-auto space-y-5 bg-transparent">
+      <div className="max-w-[1200px] mx-auto space-y-5">
+        <PageHeader icon="ti-file-report" title="Surveillance briefing">
+          <div className="flex items-center gap-2 text-[10px] font-bold text-primary bg-primary-surface/85 border border-primary-border/70 px-3 py-1 rounded-full">
             <span className={`w-1.5 h-1.5 rounded-full ${keyStatus?.configured ? 'bg-emerald-500' : 'bg-primary'}`} />
             {activeEngineLabel}
           </div>
-        </div>
-      </div>
-
-      <div className="flex-1 overflow-y-auto p-6 space-y-5 max-w-[1200px] w-full mx-auto">
+        </PageHeader>
         <div className="spatial-glass p-5 space-y-4">
           <div className="flex items-center justify-between gap-3 flex-wrap">
             <div className="text-[11px] font-bold uppercase tracking-widest text-txt-muted">

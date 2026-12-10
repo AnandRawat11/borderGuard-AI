@@ -5,10 +5,402 @@ import { api, SingleFrameAnalysis } from '../../services/api';
 import { soundService } from '../../services/soundService';
 import { isWebcamCapable } from '../../utils/camera';
 import { getPrimaryTripwireY } from '../../utils/fenceRules';
+import { Camera, DetectionBox, FenceRule } from '../../types';
 
-export const CamViewport: React.FC = () => {
+interface LiveCameraStageProps {
+  tileCam: Camera;
+  boxes: DetectionBox[];
+  camFenceState: 'clear' | 'near_warning' | 'breach';
+  fenceRules: FenceRule[];
+  isSelected: boolean;
+  isTileWebcam: boolean;
+  camStream: MediaStream | null;
+  camVideoUrl?: string;
+  streamUrl: string;
+  hasCamStream: boolean;
+  isHardwareWebcam: boolean;
+  webcamError: string | null;
+  timeStamp: string;
+  compact?: boolean;
+  frozenFrameUrl?: string | null;
+  analysisBoxes?: DetectionBox[];
+  analysisResult?: SingleFrameAnalysis | null;
+  isProcessing?: boolean;
+  isInspectionMinimized?: boolean;
+  stepInfo?: string | null;
+  onToggleInspectionDetails?: () => void;
+  onResumeLive?: () => void;
+  onStartWebcam: () => void;
+  onRegisterElement: (camId: string, el: HTMLVideoElement | HTMLImageElement | null) => void;
+  primaryVideoRef?: React.RefObject<HTMLVideoElement>;
+  primaryActiveStreamRef?: React.MutableRefObject<HTMLImageElement | HTMLVideoElement | null>;
+  onSelect?: () => void;
+  onFocusSingle?: () => void;
+  onToggleNight?: () => void;
+}
+
+const LiveCameraStage: React.FC<LiveCameraStageProps> = ({
+  tileCam,
+  boxes,
+  camFenceState,
+  fenceRules,
+  isSelected,
+  isTileWebcam,
+  camStream,
+  camVideoUrl,
+  streamUrl,
+  hasCamStream,
+  isHardwareWebcam,
+  webcamError,
+  timeStamp,
+  compact = false,
+  frozenFrameUrl,
+  analysisBoxes = [],
+  analysisResult,
+  isProcessing = false,
+  isInspectionMinimized = false,
+  stepInfo,
+  onToggleInspectionDetails,
+  onResumeLive,
+  onStartWebcam,
+  onRegisterElement,
+  primaryVideoRef,
+  primaryActiveStreamRef,
+  onSelect,
+  onFocusSingle,
+  onToggleNight
+}) => {
+  const camRules = fenceRules.filter(
+    r => r.cameraId === tileCam.id && r.enabled && (r.ruleType === 'polygon_zone' || r.ruleType === 'loiter_zone') && r.coordinates.length >= 3
+  );
+  const enabledRulesCount = fenceRules.filter(r => r.cameraId === tileCam.id && r.enabled).length;
+
+  return (
+    <div
+      onClick={onSelect}
+      onDoubleClick={onFocusSingle}
+      className={`relative bg-black overflow-hidden select-none ${
+        compact
+          ? `aspect-video rounded-[10px] border transition-all cursor-pointer ${
+              camFenceState === 'breach'
+                ? 'border-rose-500 ring-2 ring-rose-500/70'
+                : isSelected
+                ? 'border-primary ring-2 ring-primary/60'
+                : 'border-border-strong hover:border-primary/70'
+            }`
+          : 'flex-1 min-h-0'
+      } ${tileCam.night ? 'radial-night' : ''}`}
+    >
+      {/* Frozen Frame / Uploaded Image View (Single Focus Mode) */}
+      {!compact && frozenFrameUrl && (
+        <div className="absolute inset-0 z-10 bg-black flex items-center justify-center overflow-hidden">
+          <div className="relative max-w-full max-h-full inline-flex items-center justify-center">
+            <img
+              src={frozenFrameUrl}
+              alt="Frozen Frame"
+              className="max-w-full max-h-full object-contain block select-none pointer-events-none"
+            />
+            {analysisBoxes.map((b, i) => (
+              <div
+                key={i}
+                className={`dbox ${b.watch ? 'threat' : ''}`}
+                style={{
+                  left: `${b.left}%`,
+                  top: `${b.top}%`,
+                  width: `${b.w}%`,
+                  height: `${b.h}%`,
+                  zIndex: 15
+                }}
+              >
+                <div className="dbox-tag">{b.label}</div>
+              </div>
+            ))}
+          </div>
+
+          {/* Clean Minimal Freeze Notification Pill */}
+          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5 max-w-[92%]">
+            <div className="flex items-center gap-2 bg-black/85 border border-amber-500/40 rounded-full px-3 py-1 text-xs text-amber-300 font-mono shadow-xl backdrop-blur-md">
+              <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
+              <span className="font-bold">{isProcessing ? 'ANALYZING...' : 'FRAME FROZEN'}</span>
+              {analysisResult && (
+                <span className="text-[10px] text-emerald-300 border-l border-white/20 pl-2">
+                  {analysisResult.detectorModel} · {analysisResult.numDetections} obj · {analysisResult.processingTimeMs}ms{analysisResult.lowLightApplied ? ' · CLAHE' : ''}
+                </span>
+              )}
+              {onToggleInspectionDetails && (
+                <button
+                  onClick={onToggleInspectionDetails}
+                  className="text-slate-300 hover:text-white px-1 text-[11px] cursor-pointer"
+                  title={isInspectionMinimized ? 'Show detection details' : 'Hide details'}
+                >
+                  <i className={`ti ${isInspectionMinimized ? 'ti-chevron-down' : 'ti-chevron-up'}`} />
+                </button>
+              )}
+              {onResumeLive && (
+                <button
+                  onClick={onResumeLive}
+                  className="bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 px-2 py-0.5 rounded-full text-[11px] border border-amber-400/40 transition-colors cursor-pointer"
+                >
+                  Resume Live
+                </button>
+              )}
+            </div>
+
+            {!isInspectionMinimized && (stepInfo || analysisResult?.alertTriggered) && (
+              <div className="flex items-center gap-2 bg-black/80 border border-white/15 rounded-lg px-3 py-1 text-[11px] font-mono text-slate-200 shadow-lg backdrop-blur-md">
+                {stepInfo && <span>{stepInfo}</span>}
+                {analysisResult?.alertTriggered && (
+                  <span className="px-1.5 py-0.5 rounded bg-rose-500/25 text-rose-300 border border-rose-500/40 font-bold">
+                    RULE TRIGGERED{analysisResult.alertType ? ` (${analysisResult.alertType.toUpperCase()})` : ''}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Hardware Webcam / Local MediaStream Video */}
+      {tileCam.online && isTileWebcam && !camVideoUrl && (
+        <video
+          ref={el => {
+            onRegisterElement(tileCam.id, el);
+            if (isSelected && primaryVideoRef) (primaryVideoRef as any).current = el;
+            if (isSelected && primaryActiveStreamRef) (primaryActiveStreamRef as any).current = el;
+            if (el && camStream && el.srcObject !== camStream) {
+              el.srcObject = camStream;
+              el.play().catch(() => {});
+            }
+          }}
+          onLoadedMetadata={e => {
+            (e.target as HTMLVideoElement).play().catch(() => {});
+          }}
+          autoPlay
+          playsInline
+          muted
+          className="absolute inset-0 w-full h-full object-cover z-0"
+        />
+      )}
+
+      {/* Local Video File Stream */}
+      {tileCam.online && camVideoUrl && (
+        <video
+          ref={el => {
+            onRegisterElement(tileCam.id, el);
+            if (isSelected && primaryActiveStreamRef) (primaryActiveStreamRef as any).current = el;
+          }}
+          src={camVideoUrl}
+          autoPlay
+          loop
+          playsInline
+          muted
+          className="absolute inset-0 w-full h-full object-cover z-0"
+        />
+      )}
+
+      {/* Hardware Webcam Activation Prompt */}
+      {tileCam.online && isTileWebcam && !camVideoUrl && !hasCamStream && (compact || !frozenFrameUrl) && (
+        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-black/65 backdrop-blur-xs p-4 text-center select-none">
+          <div className={`${compact ? 'w-10 h-10 text-xl mb-2' : 'w-16 h-16 text-3xl mb-3'} rounded-2xl bg-teal-500/15 border border-teal-500/40 text-teal-300 flex items-center justify-center shadow-[0_0_24px_rgba(20,184,166,0.25)]`}>
+            <i className="ti ti-camera" />
+          </div>
+          {!compact && (
+            <h3 className="text-base md:text-lg font-bold text-white mb-4 font-display tracking-wide">
+              Enable Laptop Camera Feed
+            </h3>
+          )}
+          <button
+            onClick={e => {
+              e.stopPropagation();
+              onStartWebcam();
+            }}
+            className={`${compact ? 'px-3 py-1.5 text-xs' : 'px-5 py-2.5 text-xs md:text-sm'} rounded-xl brand-button text-white font-bold flex items-center gap-2 shadow-lg shadow-teal-500/30 transition-all transform hover:scale-[1.03] active:scale-95 cursor-pointer`}
+          >
+            <i className="ti ti-camera text-base" />
+            <span>Start Laptop Camera</span>
+          </button>
+          {webcamError && !compact && (
+            <div className="mt-3 text-[11px] text-amber-300 bg-amber-950/70 border border-amber-500/40 px-3 py-1.5 rounded-lg max-w-sm">
+              <i className="ti ti-alert-triangle" aria-hidden="true" /> {webcamError}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Live MJPEG Stream for RTSP / Fixture feeds from FastAPI Backend */}
+      {tileCam.online && !isTileWebcam && !camVideoUrl && (
+        <>
+          <img
+            ref={el => {
+              onRegisterElement(tileCam.id, el);
+              if (isSelected && primaryActiveStreamRef) (primaryActiveStreamRef as any).current = el;
+            }}
+            crossOrigin="anonymous"
+            src={streamUrl}
+            alt={tileCam.name}
+            className="absolute inset-0 w-full h-full object-cover z-0"
+            onError={e => {
+              (e.currentTarget as HTMLElement).style.display = 'none';
+              const fb = document.getElementById(`svg-fb-${tileCam.id}-${compact ? 'grid' : 'single'}`);
+              if (fb) fb.style.display = 'block';
+            }}
+          />
+          <div
+            id={`svg-fb-${tileCam.id}-${compact ? 'grid' : 'single'}`}
+            className="absolute inset-0 z-0 hidden"
+            dangerouslySetInnerHTML={{ __html: getSceneSvg(tileCam.scene) }}
+          />
+        </>
+      )}
+
+      {/* Offline Screen */}
+      {!tileCam.online && (
+        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-[#101313]">
+          <i className={`ti ti-video-off ${compact ? 'text-2xl' : 'text-4xl'} text-slate-600`} />
+          <div className="text-xs text-rose-500 font-bold">Camera Offline</div>
+          {!compact && <div className="text-[11px] text-slate-500">Stream disconnected (Network Failure)</div>}
+        </div>
+      )}
+
+      {/* Subtle Vignette & Scanlines */}
+      <div className="cv-vignette absolute inset-0 z-[1] pointer-events-none" />
+      <div className="scanlines absolute inset-0 z-[2] pointer-events-none opacity-40" />
+
+      {/* Configurable Polygon / Loiter Zone Overlay */}
+      {tileCam.online && camRules.length > 0 && (
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 w-full h-full pointer-events-none z-[1]">
+          {camRules.map(r => (
+            <polygon
+              key={r.id}
+              points={r.coordinates.map(pt => `${pt[0]},${pt[1]}`).join(' ')}
+              fill={camFenceState === 'breach' ? 'rgba(244,63,94,0.14)' : 'rgba(245,158,11,0.12)'}
+              stroke={r.severity === 'high' ? 'rgba(244,63,94,0.75)' : 'rgba(245,158,11,0.75)'}
+              strokeWidth="0.6"
+              strokeDasharray="2 1.5"
+            />
+          ))}
+        </svg>
+      )}
+
+      {/* Virtual Fence Line */}
+      {tileCam.online && (
+        <div
+          className={`fence-line ${camFenceState === 'breach' ? 'breach' : (camFenceState === 'near_warning' ? 'warning' : 'clear')}`}
+          style={{ top: `${getPrimaryTripwireY(fenceRules, tileCam.id)}%` }}
+        >
+          <span className={`absolute right-2.5 bottom-1 font-mono ${compact ? 'text-[8px] px-1.5 py-0.5' : 'text-[9px] px-2 py-0.5'} font-bold tracking-wider rounded ${
+            camFenceState === 'breach'
+              ? 'bg-rose-950/90 text-rose-400 border border-rose-500/40 animate-pulse'
+              : (camFenceState === 'near_warning'
+                  ? 'bg-amber-950/80 text-amber-300 border border-amber-400/50'
+                  : 'bg-emerald-950/80 text-emerald-400 border border-emerald-500/40')
+          }`}>
+            {camFenceState === 'breach'
+              ? 'BREACH DETECTED'
+              : (camFenceState === 'near_warning'
+                  ? 'BUFFER ZONE'
+                  : `PERIMETER SECURE${!compact && enabledRulesCount > 0 ? ` · ${enabledRulesCount} RULE(S)` : ''}`)}
+          </span>
+        </div>
+      )}
+
+      {/* Clean OSD Watermarks */}
+      {tileCam.online && (
+        <>
+          <div className={`osd absolute ${compact ? 'top-2 left-2 px-2 py-0.5 text-[10.5px] max-w-[calc(100%-5.5rem)]' : 'top-3 left-3 px-2.5 py-1 text-xs max-w-[65%]'} font-mono font-semibold text-white/90 z-[5] pointer-events-none drop-shadow flex items-center gap-1.5 bg-black/55 backdrop-blur-xs rounded-md border border-white/10`}>
+            <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+              camFenceState === 'breach' ? 'bg-rose-400 animate-ping' : 'bg-emerald-400 animate-pulse'
+            }`} />
+            <span className="truncate">{tileCam.name}</span>
+            {compact && boxes.length > 0 && (
+              <span className="ml-1 px-1.5 py-0.2 rounded bg-white/15 text-[9px] text-emerald-300 shrink-0">
+                {boxes.length} obj
+              </span>
+            )}
+          </div>
+
+          {compact && (
+            <div className="absolute top-2 right-2 z-[6] flex items-center gap-1">
+              {onToggleNight && (
+                <button
+                  type="button"
+                  onClick={e => {
+                    e.stopPropagation();
+                    onToggleNight();
+                  }}
+                  title={tileCam.night ? 'Switch to Day Mode' : 'Switch to Night IR'}
+                  className={`w-6 h-6 rounded-md border flex items-center justify-center text-xs transition-colors cursor-pointer ${
+                    tileCam.night
+                      ? 'bg-violet-600/80 text-white border-violet-400/50'
+                      : 'bg-black/60 hover:bg-black/80 text-slate-200 border-white/15'
+                  }`}
+                >
+                  <i className={`ti ${tileCam.night ? 'ti-moon-stars' : 'ti-sun'}`} aria-hidden="true" />
+                </button>
+              )}
+              {onFocusSingle && (
+                <button
+                  type="button"
+                  onClick={e => {
+                    e.stopPropagation();
+                    onFocusSingle();
+                  }}
+                  title="Focus on this camera"
+                  className="w-6 h-6 rounded-md bg-black/60 hover:bg-primary text-white border border-white/15 flex items-center justify-center text-xs transition-colors cursor-pointer"
+                >
+                  <i className="ti ti-maximize" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className={`osd absolute ${compact ? 'bottom-1.5 left-2 text-[9.5px]' : 'bottom-3 left-3 text-[11px]'} font-mono text-white/75 z-[5] pointer-events-none drop-shadow`}>
+            {timeStamp || new Date().toLocaleTimeString()}
+          </div>
+
+          <div className={`osd absolute ${compact ? 'bottom-1.5 right-2 text-[9.5px]' : 'bottom-3 right-3 text-[11px]'} font-mono text-white/75 z-[5] pointer-events-none drop-shadow`}>
+            {tileCam.geo || 'GPS LOCKED'}
+          </div>
+        </>
+      )}
+
+      {/* Real-time Bounding Boxes Layer */}
+      {tileCam.online && (compact || !frozenFrameUrl) && boxes.map((b, i) => (
+        <div
+          key={i}
+          className={`dbox ${b.class === 'watchlist' ? 'watchlist' : (b.friendly ? 'friendly' : (b.watch ? 'threat' : ''))}`}
+          style={{
+            left: `${b.left}%`,
+            top: `${b.top}%`,
+            width: `${b.w}%`,
+            height: `${b.h}%`,
+            zIndex: 3
+          }}
+        >
+          <div className="dbox-tag">{b.label}</div>
+        </div>
+      ))}
+
+      {/* Watchlist Match Floating Alert Banner */}
+      {tileCam.online && (compact || !frozenFrameUrl) && boxes.some(b => b.class === 'watchlist') && (
+        <div className={`absolute ${compact ? 'top-9 left-2 px-2 py-0.5 text-[10px]' : 'top-12 left-3 px-3 py-1.5 text-xs'} z-10 rounded-lg bg-cyan-950/90 border border-cyan-400 text-cyan-200 font-bold flex items-center gap-1.5 shadow-[0_0_16px_rgba(6,182,212,0.5)] animate-pulse`}>
+          <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-ping" />
+          <span>WATCHLIST PERSON FOUND</span>
+        </div>
+      )}
+    </div>
+  );
+};
+
+interface CamViewportProps {
+  alertsCollapsed?: boolean;
+  onToggleAlerts?: () => void;
+}
+
+export const CamViewport: React.FC<CamViewportProps> = ({ alertsCollapsed = false, onToggleAlerts }) => {
   const {
     cams,
+    alerts,
     activeCamId,
     selectCam,
     goToPage,
@@ -28,6 +420,8 @@ export const CamViewport: React.FC = () => {
     telemetryFreshness,
     isFenceBreached,
     fenceStatus,
+    cameraFenceStatus,
+    registerCameraElement,
     fenceRules,
     openFullscreen,
     triggerWeaponDemo,
@@ -71,6 +465,7 @@ export const CamViewport: React.FC = () => {
 
   const [simBoxes, setSimBoxes] = useState<any[]>([]);
   const [timeStamp, setTimeStamp] = useState<string>('');
+  const [viewMode, setViewMode] = useState<'grid' | 'single'>('grid');
   
   // Single-frame inspection & stepping states
   const [frozenFrameUrl, setFrozenFrameUrl] = useState<string | null>(null);
@@ -94,32 +489,39 @@ export const CamViewport: React.FC = () => {
     }
     try {
       setIsProcessing(true);
-      if (isCurrentCamWebcam && videoRef.current) {
-        // Capture frame from active live webcam
+      const captureEl = isCurrentCamWebcam
+        ? videoRef.current
+        : localVideoUrl && activeStreamRef.current instanceof HTMLVideoElement
+        ? activeStreamRef.current
+        : null;
+      if (captureEl) {
+        // Capture frame from active live webcam or local video file
         const canvas = document.createElement('canvas');
-        canvas.width = videoRef.current.videoWidth || 640;
-        canvas.height = videoRef.current.videoHeight || 480;
+        canvas.width = captureEl.videoWidth || 640;
+        canvas.height = captureEl.videoHeight || 480;
         const ctx = canvas.getContext('2d');
         if (ctx) {
-          ctx.drawImage(videoRef.current, 0, 0, canvas.width, canvas.height);
+          ctx.drawImage(captureEl, 0, 0, canvas.width, canvas.height);
           const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
           setFrozenFrameUrl(dataUrl);
-          setStepInfo(`Captured instantaneous webcam snapshot (${canvas.width}x${canvas.height})`);
+          setStepInfo(`Captured instantaneous ${localVideoUrl ? 'video' : 'webcam'} snapshot (${canvas.width}x${canvas.height})`);
 
-          // Submit frame to backend for synchronous inspection
-          canvas.toBlob(async (blob) => {
-            if (blob) {
-              try {
-                const file = new File([blob], 'webcam_snapshot.jpg', { type: 'image/jpeg' });
-                const res = await api.processSingleFrame(cam.id, file, currentUser?.accessToken, cam.night ? true : undefined);
-                setAnalysisResult(res);
-                setStepInfo(`Webcam frame analyzed: ${res.numDetections} objects (${res.processingTimeMs}ms)${res.lowLightApplied ? ' · CLAHE' : ''}`);
-                maybeSpeakFrameDetection(res.detections, res.alertTriggered, res.alertType);
-              } catch (err) {
-                console.warn('Backend analysis of webcam frame:', err);
+          // Submit frame to backend for synchronous inspection when not a client-only local feed
+          if (!cam.isLocal) {
+            canvas.toBlob(async (blob) => {
+              if (blob) {
+                try {
+                  const file = new File([blob], 'webcam_snapshot.jpg', { type: 'image/jpeg' });
+                  const res = await api.processSingleFrame(cam.id, file, currentUser?.accessToken, cam.night ? true : undefined);
+                  setAnalysisResult(res);
+                  setStepInfo(`Frame analyzed: ${res.numDetections} objects (${res.processingTimeMs}ms)${res.lowLightApplied ? ' · CLAHE' : ''}`);
+                  maybeSpeakFrameDetection(res.detections, res.alertTriggered, res.alertType);
+                } catch (err) {
+                  console.warn('Backend analysis of captured frame:', err);
+                }
               }
-            }
-          }, 'image/jpeg', 0.85);
+            }, 'image/jpeg', 0.85);
+          }
         }
       } else {
         // Capture from backend video stream
@@ -341,22 +743,45 @@ export const CamViewport: React.FC = () => {
     };
   });
 
-  const backendCamBoxes = !isCurrentCamWebcam ? (cameraDetections[cam.id] || []) : [];
+  const camBoxes = cameraDetections[cam.id] || [];
   const displayedBoxes = frozenFrameUrl
     ? analysisBoxes
+    : camBoxes.length > 0
+    ? camBoxes
     : isCurrentCamWebcam
     ? liveDetections
-    : backendCamBoxes.length > 0
-    ? backendCamBoxes
     : liveDetections.length > 0
     ? liveDetections
     : (demoMode && !apiAvailable ? simBoxes : []);
 
-  const personCount = cam.online
+  const effectiveViewMode: 'grid' | 'single' = cams.length > 1 ? viewMode : 'single';
+  const isGridView = effectiveViewMode === 'grid';
+
+  const aggregatePersonCount = isGridView
+    ? cams.reduce((sum, c) => {
+        if (!c.online) return sum;
+        const boxes = cameraDetections[c.id] || (c.id === activeCamId ? displayedBoxes : []);
+        return sum + boxes.filter(b => b.class === 'person').length;
+      }, 0)
+    : null;
+
+  const aggregateVehicleCount = isGridView
+    ? cams.reduce((sum, c) => {
+        if (!c.online) return sum;
+        const boxes = cameraDetections[c.id] || (c.id === activeCamId ? displayedBoxes : []);
+        return sum + boxes.filter(b => ['car', 'truck', 'bus', 'motorcycle', 'bicycle'].includes(b.class || '')).length;
+      }, 0)
+    : null;
+
+  const personCount = isGridView
+    ? aggregatePersonCount
+    : cam.online
     ? displayedBoxes.filter(b => b.class === 'person').length
     : null;
 
-  const vehicleCount = cam.online
+  const vehicleCount = isGridView
+    ? aggregateVehicleCount
+    : cam.online
     ? displayedBoxes.filter(b => ['car', 'truck', 'bus', 'motorcycle', 'bicycle'].includes(b.class || '')).length
     : null;
 
@@ -366,408 +791,330 @@ export const CamViewport: React.FC = () => {
     ? 0
     : (metrics?.cameraTelemetry?.[cam.id]?.fps ?? cam.fps);
 
+  const formatCamTabLabel = (rawName: string) =>
+    rawName.split('·')[0].trim().replace(/\.(mp4|mov|webm|mkv|avi)$/i, '');
+
+  const openAlertsCount = alerts.filter(a => !a.reviewed && (a.state || 'open') === 'open').length;
+  const onlineCamsCount = cams.filter(c => c.online).length;
+  const gridColsClass = cams.length >= 5 ? 'grid-cols-1 md:grid-cols-2 xl:grid-cols-3' : 'grid-cols-1 md:grid-cols-2';
+
   return (
     <div className="flex-1 flex flex-col overflow-hidden p-3 gap-2.5 min-w-0 bg-transparent text-txt-primary">
       {/* Unified Surveillance Feeds & Controls Header */}
-      <div className="spatial-glass flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-3 shrink-0 px-3 sm:px-3.5 py-2">
-        {/* Left: Camera Selector Tabs */}
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0 flex-1">
-          {cams.map(c => {
-            const isSelected = c.id === activeCamId;
-            return (
+      <div className="spatial-glass flex flex-wrap items-center justify-between gap-2 shrink-0 px-3 py-2">
+        {/* Left: Multi-Cam / Single Toggle + Camera Selector Tabs */}
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          {cams.length > 1 && (
+            <div className="inline-flex items-center h-8 p-0.5 rounded-[8px] bg-surface/80 border border-border-default shrink-0">
               <button
-                key={c.id}
                 type="button"
-                onClick={() => selectCam(c.id)}
-                className={`flex items-center gap-2 px-3 py-1.5 rounded-[8px] text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
-                  isSelected
+                onClick={() => setViewMode('grid')}
+                className={`h-full flex items-center gap-1.5 px-2.5 rounded-[6px] text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                  isGridView
                     ? 'bg-primary text-primary-text shadow-xs'
-                    : 'bg-surface/65 text-txt-muted hover:text-txt-primary hover:bg-surface border border-border-default'
+                    : 'text-txt-muted hover:text-txt-primary'
                 }`}
+                title="Monitor all active cameras simultaneously"
               >
-                <span className={`w-2 h-2 rounded-full shrink-0 ${
-                  c.online ? (isSelected ? 'bg-white' : 'bg-emerald-500') : 'bg-rose-500'
-                }`} />
-                <span>{c.name.split('·')[0].trim()}</span>
+                <i className="ti ti-layout-grid text-sm" />
+                <span>All Live ({cams.length})</span>
               </button>
-            );
-          })}
-        </div>
-
-        {/* Right: Camera Status & Clean Action Tools */}
-        <div className="flex items-center flex-wrap gap-1.5 sm:gap-2 max-w-full shrink-0">
-          {/* Status Badge */}
-          <span className={`flex items-center gap-1.5 px-2.5 py-1 rounded-[8px] text-xs font-bold ${
-            cam.online
-              ? isCurrentCamWebcam
-                ? isHardwareWebcam
-                  ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
-                  : 'bg-primary-surface text-primary border border-primary/20'
-                : 'bg-primary-surface text-primary border border-primary/20'
-              : 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20'
-          }`}>
-            <span className={`w-1.5 h-1.5 rounded-full ${cam.online ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500'}`} />
-            <span>
-              {cam.online 
-                ? (isCurrentCamWebcam 
-                    ? (isHardwareWebcam ? 'Webcam AI' : 'Tactical Sentry (Live)') 
-                    : 'Live Stream') 
-                : 'Offline'}
-            </span>
-          </span>
-
-          {/* Quick toggle to physical webcam if currently running on tactical sentry fallback */}
-          {cam.online && isCurrentCamWebcam && !isHardwareWebcam && (
-            <button
-              onClick={startWebcam}
-              className="p-1 px-2.5 rounded-[8px] border border-primary-border bg-primary-surface hover:bg-primary/15 text-primary text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
-              title="Connect physical device camera"
-            >
-              <i className="ti ti-camera text-sm" />
-              <span className="hidden sm:inline">Use Hardware Cam</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('single')}
+                className={`h-full flex items-center gap-1.5 px-2.5 rounded-[6px] text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                  !isGridView
+                    ? 'bg-primary text-primary-text shadow-xs'
+                    : 'text-txt-muted hover:text-txt-primary'
+                }`}
+                title="Focus on selected camera"
+              >
+                <i className="ti ti-video text-sm" />
+                <span className="hidden sm:inline">Single</span>
+              </button>
+            </div>
           )}
 
-          {cam.online && (
-            <>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*"
-                onChange={handleFileUpload}
-                className="hidden"
-              />
-
-              {/* Snapshot / Freeze Toggle Button */}
-              <button
-                onClick={handleCaptureSingleFrame}
-                disabled={isProcessing}
-                className={`p-1.5 px-2.5 rounded-[8px] border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 ${
-                  frozenFrameUrl
-                    ? 'bg-amber-500/15 text-amber-500 border-amber-500/30'
-                    : 'bg-surface/70 text-txt-muted hover:text-txt-primary border-border-default'
-                }`}
-                title={frozenFrameUrl ? 'Resume Live Feed' : 'Snapshot / Freeze & Run YOLO Analysis'}
-              >
-                <i className={`ti ${frozenFrameUrl ? 'ti-player-play' : 'ti-camera'} text-sm`} />
-                <span className="hidden sm:inline">{frozenFrameUrl ? 'Live' : 'Freeze'}</span>
-              </button>
-
-              {/* Step Single Frame (Backend Fixture / Stream Inspection) */}
-              {!isCurrentCamWebcam && (
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0 flex-1 pr-1">
+            {cams.map(c => {
+              const isSelected = c.id === activeCamId;
+              const tabFence = cameraFenceStatus[c.id];
+              const shortLabel = formatCamTabLabel(c.name);
+              return (
                 <button
-                  onClick={handleStepFrame}
-                  disabled={isProcessing}
-                  className="p-1.5 px-2 rounded-[8px] border border-border-default bg-surface/70 hover:bg-surface text-txt-muted hover:text-txt-primary text-xs font-medium flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-60"
-                  title="Step 1 Frame Forward & Detect"
+                  key={c.id}
+                  type="button"
+                  onClick={() => selectCam(c.id)}
+                  title={c.name}
+                  className={`h-8 shrink-0 max-w-[148px] flex items-center gap-2 px-2.5 rounded-[8px] text-xs font-semibold transition-all cursor-pointer ${
+                    isSelected
+                      ? 'bg-primary text-primary-text shadow-xs'
+                      : 'bg-surface/65 text-txt-muted hover:text-txt-primary hover:bg-surface border border-border-default'
+                  }`}
                 >
-                  <i className="ti ti-chevron-right text-sm" />
-                  <span className="hidden lg:inline">Step</span>
+                  <span className={`w-2 h-2 rounded-full shrink-0 ${
+                    !c.online
+                      ? 'bg-rose-500'
+                      : tabFence === 'breach'
+                      ? 'bg-rose-400 animate-ping'
+                      : isSelected
+                      ? 'bg-white'
+                      : 'bg-emerald-500'
+                  }`} />
+                  <span className="truncate">{shortLabel}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Right: Mode-Aware Status & Clean Action Tools */}
+        <div className="flex items-center flex-wrap gap-1.5 shrink-0">
+          {isGridView ? (
+            <>
+              {/* Aggregate Multi-Cam Health Badge */}
+              <span className={`h-8 flex items-center gap-1.5 px-2.5 rounded-[8px] text-xs font-bold whitespace-nowrap ${
+                onlineCamsCount === cams.length
+                  ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
+                  : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20'
+              }`}>
+                <span className={`w-1.5 h-1.5 rounded-full ${onlineCamsCount === cams.length ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'}`} />
+                <span>{onlineCamsCount}/{cams.length} Online</span>
+              </span>
+
+              {/* Quick Add Camera Feed */}
+              <button
+                type="button"
+                onClick={() => goToPage('camgrid')}
+                className="h-8 px-2.5 rounded-[8px] border border-border-default bg-surface/70 hover:bg-surface text-txt-primary text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                title="Add another webcam, RTSP feed, or video file"
+              >
+                <i className="ti ti-plus text-sm text-primary" />
+                <span className="hidden sm:inline">Add Feed</span>
+              </button>
+            </>
+          ) : (
+            <>
+              {/* Single-Camera Status Badge */}
+              <span className={`h-8 flex items-center gap-1.5 px-2.5 rounded-[8px] text-xs font-bold whitespace-nowrap ${
+                cam.online
+                  ? isCurrentCamWebcam
+                    ? isHardwareWebcam
+                      ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
+                      : 'bg-primary-surface text-primary border border-primary/20'
+                    : 'bg-primary-surface text-primary border border-primary/20'
+                  : 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20'
+              }`}>
+                <span className={`w-1.5 h-1.5 rounded-full ${cam.online ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500'}`} />
+                <span>
+                  {cam.online
+                    ? localVideoUrl
+                      ? 'File Feed'
+                      : isCurrentCamWebcam
+                      ? (isHardwareWebcam ? 'Webcam AI' : 'Tactical Sentry (Live)')
+                      : 'Live Stream'
+                    : 'Offline'}
+                </span>
+              </span>
+
+              {/* Quick toggle to physical webcam if currently running on tactical sentry fallback */}
+              {cam.online && isCurrentCamWebcam && !isHardwareWebcam && (
+                <button
+                  onClick={startWebcam}
+                  className="h-8 px-2.5 rounded-[8px] border border-primary-border bg-primary-surface hover:bg-primary/15 text-primary text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                  title="Connect physical device camera"
+                >
+                  <i className="ti ti-camera text-sm" />
+                  <span className="hidden sm:inline">Use Hardware Cam</span>
                 </button>
               )}
 
-              {/* Upload Frame for Synchronous Object Detection */}
-              <button
-                onClick={() => fileInputRef.current?.click()}
-                disabled={isProcessing}
-                className="p-1.5 px-2 rounded-[8px] border border-border-default bg-surface/70 hover:bg-surface text-txt-muted hover:text-txt-primary text-xs font-medium flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-60"
-                title="Upload Image for Object Detection"
-              >
-                <i className="ti ti-scan text-sm" />
-                <span className="hidden lg:inline">Inspect</span>
-              </button>
+              {cam.online && (
+                <>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handleFileUpload}
+                    className="hidden"
+                  />
 
-              {/* Night Mode IR Toggle */}
-              <button
-                onClick={() => toggleCamNight(cam.id)}
-                className={`p-1.5 px-2.5 rounded-[8px] border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
-                  cam.night
-                    ? 'bg-violet-500/15 text-violet-500 border-violet-500/30'
-                    : 'bg-surface/70 text-txt-muted hover:text-txt-primary border-border-default'
-                }`}
-                title="Toggle Night Vision (IR Mode)"
-              >
-                <i className={`ti ${cam.night ? 'ti-moon-stars' : 'ti-sun'} text-sm`} />
-                <span className="hidden sm:inline">{cam.night ? 'IR Night' : 'Day'}</span>
-              </button>
+                  {/* Snapshot / Freeze Toggle Button */}
+                  <button
+                    onClick={handleCaptureSingleFrame}
+                    disabled={isProcessing}
+                    className={`h-8 px-2.5 rounded-[8px] border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap ${
+                      frozenFrameUrl
+                        ? 'bg-amber-500/15 text-amber-500 border-amber-500/30'
+                        : 'bg-surface/70 text-txt-muted hover:text-txt-primary border-border-default'
+                    }`}
+                    title={frozenFrameUrl ? 'Resume Live Feed' : 'Snapshot / Freeze & Run YOLO Analysis'}
+                  >
+                    <i className={`ti ${frozenFrameUrl ? 'ti-player-play' : 'ti-camera'} text-sm`} />
+                    <span className="hidden sm:inline">{frozenFrameUrl ? 'Live' : 'Freeze'}</span>
+                  </button>
+
+                  {/* Step Single Frame (Backend Fixture / RTSP Stream Inspection) */}
+                  {!isCurrentCamWebcam && !localVideoUrl && (
+                    <button
+                      onClick={handleStepFrame}
+                      disabled={isProcessing}
+                      className="h-8 px-2.5 rounded-[8px] border border-border-default bg-surface/70 hover:bg-surface text-txt-muted hover:text-txt-primary text-xs font-medium flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                      title="Step 1 Frame Forward & Detect"
+                    >
+                      <i className="ti ti-chevron-right text-sm" />
+                      <span className="hidden lg:inline">Step</span>
+                    </button>
+                  )}
+
+                  {/* Upload Frame for Synchronous Object Detection */}
+                  <button
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={isProcessing}
+                    className="h-8 px-2.5 rounded-[8px] border border-border-default bg-surface/70 hover:bg-surface text-txt-muted hover:text-txt-primary text-xs font-medium flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                    title="Upload Image for Object Detection"
+                  >
+                    <i className="ti ti-scan text-sm" />
+                    <span className="hidden lg:inline">Inspect</span>
+                  </button>
+
+                  {/* Night Mode IR Toggle */}
+                  <button
+                    onClick={() => toggleCamNight(cam.id)}
+                    className={`h-8 px-2.5 rounded-[8px] border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                      cam.night
+                        ? 'bg-violet-500/15 text-violet-500 border-violet-500/30'
+                        : 'bg-surface/70 text-txt-muted hover:text-txt-primary border-border-default'
+                    }`}
+                    title="Toggle Night Vision (IR Mode)"
+                  >
+                    <i className={`ti ${cam.night ? 'ti-moon-stars' : 'ti-sun'} text-sm`} />
+                    <span className="hidden sm:inline">{cam.night ? 'IR Night' : 'Day'}</span>
+                  </button>
+                </>
+              )}
             </>
           )}
 
           {/* Fullscreen Expand */}
           <button
             onClick={() => openFullscreen(cam.id)}
-            className="p-1.5 px-2 rounded-[8px] bg-surface/70 hover:bg-surface text-txt-muted hover:text-txt-primary border border-border-default text-xs transition-colors cursor-pointer"
+            className="h-8 w-8 rounded-[8px] bg-surface/70 hover:bg-surface text-txt-muted hover:text-txt-primary border border-border-default text-xs flex items-center justify-center transition-colors cursor-pointer"
             title="Fullscreen Monitor"
           >
             <i className="ti ti-maximize text-sm" />
           </button>
+
+          {/* Theater Mode / Alert Stream Panel Toggle */}
+          {onToggleAlerts && (
+            <button
+              type="button"
+              onClick={onToggleAlerts}
+              title={alertsCollapsed ? 'Show Live Alert Stream panel' : 'Expand camera wall (Hide Alert Stream)'}
+              aria-label={alertsCollapsed ? 'Show Live Alert Stream' : 'Hide Live Alert Stream'}
+              className={`h-8 px-2.5 rounded-[8px] border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                alertsCollapsed
+                  ? 'bg-primary text-primary-text border-transparent shadow-xs'
+                  : 'bg-surface/70 text-txt-muted hover:text-txt-primary border-border-default'
+              }`}
+            >
+              <i className={`ti ${alertsCollapsed ? 'ti-bell-ringing' : 'ti-chevron-right'} text-sm`} />
+              <span className="hidden sm:inline">{alertsCollapsed ? 'Alerts' : 'Hide Alerts'}</span>
+              {alertsCollapsed && openAlertsCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[10px] font-bold leading-tight">
+                  {openAlertsCount}
+                </span>
+              )}
+            </button>
+          )}
         </div>
       </div>
 
       {/* Main Viewport Box (Level 5 crisp dark media viewport) */}
       <div className="flex-1 min-h-0 bg-ink-950 border border-border-default rounded-[10px] overflow-hidden flex flex-col relative shadow-card">
-        {/* Viewport Area */}
-        <div className={`flex-1 relative bg-black min-h-0 overflow-hidden ${cam.night ? 'radial-night' : ''}`}>
-          {/* Frozen Frame / Uploaded Image View */}
-          {frozenFrameUrl && (
-            <div className="absolute inset-0 z-10 bg-black flex items-center justify-center overflow-hidden">
-              <div className="relative max-w-full max-h-full inline-flex items-center justify-center">
-                <img
-                  src={frozenFrameUrl}
-                  alt="Frozen Frame"
-                  className="max-w-full max-h-full object-contain block select-none pointer-events-none"
-                />
-                {analysisBoxes.map((b, i) => (
-                  <div
-                    key={i}
-                    className={`dbox ${b.watch ? 'threat' : ''}`}
-                    style={{
-                      left: `${b.left}%`,
-                      top: `${b.top}%`,
-                      width: `${b.w}%`,
-                      height: `${b.h}%`,
-                      zIndex: 15
+        {isGridView ? (
+          <div className="flex-1 min-h-0 overflow-y-auto p-3 bg-[#040911] flex flex-col">
+            <div className={`my-auto w-full grid ${gridColsClass} gap-3`}>
+              {cams.map(tileCam => {
+                const isTileWebcam = isCamWebcamActive(tileCam.id);
+                const tileStream = localStreams[tileCam.id] || webcamStream;
+                const tileVideoUrl = localVideoUrls[tileCam.id];
+                const tileHasStream = Boolean(localStreams[tileCam.id] || isHardwareWebcam);
+                const tileBoxes = cameraDetections[tileCam.id] || (
+                  tileCam.id === activeCamId ? displayedBoxes : []
+                );
+                const tileFence = cameraFenceStatus[tileCam.id] || (tileCam.id === activeCamId ? fenceStatus : 'clear');
+                return (
+                  <LiveCameraStage
+                    key={tileCam.id}
+                    tileCam={tileCam}
+                    boxes={tileBoxes}
+                    camFenceState={tileFence}
+                    fenceRules={fenceRules}
+                    isSelected={tileCam.id === activeCamId}
+                    isTileWebcam={isTileWebcam}
+                    camStream={tileStream}
+                    camVideoUrl={tileVideoUrl}
+                    streamUrl={streamUrls[tileCam.id] || api.getStreamUrl(tileCam.id)}
+                    hasCamStream={tileHasStream}
+                    isHardwareWebcam={isHardwareWebcam}
+                    webcamError={webcamError}
+                    timeStamp={timeStamp}
+                    compact
+                    onStartWebcam={startWebcam}
+                    onRegisterElement={registerCameraElement}
+                    primaryVideoRef={videoRef}
+                    primaryActiveStreamRef={activeStreamRef}
+                    onSelect={() => selectCam(tileCam.id)}
+                    onFocusSingle={() => {
+                      selectCam(tileCam.id);
+                      setViewMode('single');
                     }}
-                  >
-                    <div className="dbox-tag">{b.label}</div>
-                  </div>
-                ))}
-              </div>
-
-              {/* Clean Minimal Freeze Notification Pill */}
-              <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5 max-w-[92%]">
-                <div className="flex items-center gap-2 bg-black/85 border border-amber-500/40 rounded-full px-3 py-1 text-xs text-amber-300 font-mono shadow-xl backdrop-blur-md">
-                  <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
-                  <span className="font-bold">{isProcessing ? 'ANALYZING...' : 'FRAME FROZEN'}</span>
-                  {analysisResult && (
-                    <span className="text-[10px] text-emerald-300 border-l border-white/20 pl-2">
-                      {analysisResult.detectorModel} · {analysisResult.numDetections} obj · {analysisResult.processingTimeMs}ms{analysisResult.lowLightApplied ? ' · CLAHE' : ''}
-                    </span>
-                  )}
-                  <button
-                    onClick={() => setIsInspectionMinimized(prev => !prev)}
-                    className="text-slate-300 hover:text-white px-1 text-[11px] cursor-pointer"
-                    title={isInspectionMinimized ? 'Show detection details' : 'Hide details'}
-                  >
-                    <i className={`ti ${isInspectionMinimized ? 'ti-chevron-down' : 'ti-chevron-up'}`} />
-                  </button>
-                  <button
-                    onClick={handleCaptureSingleFrame}
-                    className="bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 px-2 py-0.5 rounded-full text-[11px] border border-amber-400/40 transition-colors cursor-pointer"
-                  >
-                    Resume Live
-                  </button>
-                </div>
-
-                {!isInspectionMinimized && (stepInfo || analysisResult?.alertTriggered) && (
-                  <div className="flex items-center gap-2 bg-black/80 border border-white/15 rounded-lg px-3 py-1 text-[11px] font-mono text-slate-200 shadow-lg backdrop-blur-md">
-                    {stepInfo && <span>{stepInfo}</span>}
-                    {analysisResult?.alertTriggered && (
-                      <span className="px-1.5 py-0.5 rounded bg-rose-500/25 text-rose-300 border border-rose-500/40 font-bold">
-                        RULE TRIGGERED{analysisResult.alertType ? ` (${analysisResult.alertType.toUpperCase()})` : ''}
-                      </span>
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* Real Webcam / Live Tactical Stream Video for the selected camera */}
-          <video
-            ref={el => {
-              if (videoRef) (videoRef as any).current = el;
-              if (isCurrentCamWebcam && activeStreamRef) {
-                (activeStreamRef as any).current = el;
-              }
-              if (el && activeCamStream && el.srcObject !== activeCamStream) {
-                el.srcObject = activeCamStream;
-                el.play().catch(() => {});
-              }
-            }}
-            onLoadedMetadata={e => {
-              (e.target as HTMLVideoElement).play().catch(() => {});
-            }}
-            autoPlay
-            playsInline
-            muted
-            className={`absolute inset-0 w-full h-full object-cover z-0 ${isCurrentCamWebcam && !localVideoUrl ? 'block' : 'hidden'}`}
-          />
-
-          {/* Local Video File Stream (added via Camera Wall) */}
-          {localVideoUrl && cam.online && (
-            <video
-              ref={el => {
-                if (activeStreamRef) {
-                  (activeStreamRef as any).current = el;
-                }
-              }}
-              src={localVideoUrl}
-              autoPlay
-              loop
-              playsInline
-              muted
-              className="absolute inset-0 w-full h-full object-cover z-0"
-            />
-          )}
-
-          {/* Hardware Webcam Activation Prompt (Required because modern browsers block camera access on page load without user click) */}
-          {cam.online && isCurrentCamWebcam && !hasActiveCamStream && !frozenFrameUrl && (
-            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-black/65 backdrop-blur-xs p-6 text-center select-none">
-              <div className="w-16 h-16 rounded-2xl bg-teal-500/15 border border-teal-500/40 text-teal-300 flex items-center justify-center text-3xl mb-3 shadow-[0_0_24px_rgba(20,184,166,0.25)]">
-                <i className="ti ti-camera" />
-              </div>
-              <h3 className="text-base md:text-lg font-bold text-white mb-4 font-display tracking-wide">
-                Enable Laptop Camera Feed
-              </h3>
-              <button
-                onClick={startWebcam}
-                className="px-5 py-2.5 rounded-xl brand-button text-white font-bold text-xs md:text-sm flex items-center gap-2 shadow-lg shadow-teal-500/30 transition-all transform hover:scale-[1.03] active:scale-95 cursor-pointer"
-              >
-                <i className="ti ti-camera text-base" />
-                <span>Start Laptop Camera</span>
-              </button>
-              {webcamError && (
-                <div className="mt-3 text-[11px] text-amber-300 bg-amber-950/70 border border-amber-500/40 px-3 py-1.5 rounded-lg max-w-sm">
-                  <i className="ti ti-alert-triangle" aria-hidden="true" /> {webcamError}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Live MJPEG Stream for RTSP / Fixture feeds from FastAPI Backend */}
-          {!isCurrentCamWebcam && !localVideoUrl && cam.online && (
-            <img
-              ref={el => {
-                if (!isCurrentCamWebcam && activeStreamRef) {
-                  (activeStreamRef as any).current = el;
-                }
-              }}
-              crossOrigin="anonymous"
-              src={streamUrls[cam.id] || api.getStreamUrl(cam.id)}
-              alt={cam.name}
-              className="absolute inset-0 w-full h-full object-cover z-0"
-              onError={(e) => {
-                // Fallback to SVG if backend stream is not reached
-                (e.currentTarget as HTMLElement).style.display = 'none';
-                const fb = document.getElementById(`svg-fb-${cam.id}`);
-                if (fb) fb.style.display = 'block';
-              }}
-            />
-          )}
-
-          {/* SVG Illustrated Fallback Scene */}
-          {!isCurrentCamWebcam && !localVideoUrl && cam.online && (
-            <div
-              id={`svg-fb-${cam.id}`}
-              className="absolute inset-0 z-0 hidden"
-              dangerouslySetInnerHTML={{ __html: getSceneSvg(cam.scene) }}
-            />
-          )}
-
-          {/* Offline Screen */}
-          {!cam.online && (
-            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-[#101313]">
-              <i className="ti ti-video-off text-4xl text-slate-600" />
-              <div className="text-xs text-rose-500 font-bold">Camera Offline</div>
-              <div className="text-[11px] text-slate-500">Stream disconnected (Network Failure)</div>
-            </div>
-          )}
-
-          {/* Subtle Vignette & Scanlines */}
-          <div className="cv-vignette absolute inset-0 z-[1] pointer-events-none" />
-          <div className="scanlines absolute inset-0 z-[2] pointer-events-none opacity-40" />
-
-          {/* Configurable Polygon / Loiter Zone Overlay */}
-          {cam.online && fenceRules.some(r => r.cameraId === cam.id && r.enabled && (r.ruleType === 'polygon_zone' || r.ruleType === 'loiter_zone') && r.coordinates.length >= 3) && (
-            <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 w-full h-full pointer-events-none z-[1]">
-              {fenceRules
-                .filter(r => r.cameraId === cam.id && r.enabled && (r.ruleType === 'polygon_zone' || r.ruleType === 'loiter_zone') && r.coordinates.length >= 3)
-                .map(r => (
-                  <polygon
-                    key={r.id}
-                    points={r.coordinates.map(pt => `${pt[0]},${pt[1]}`).join(' ')}
-                    fill={fenceStatus === 'breach' ? 'rgba(244,63,94,0.14)' : 'rgba(245,158,11,0.12)'}
-                    stroke={r.severity === 'high' ? 'rgba(244,63,94,0.75)' : 'rgba(245,158,11,0.75)'}
-                    strokeWidth="0.6"
-                    strokeDasharray="2 1.5"
+                    onToggleNight={() => toggleCamNight(tileCam.id)}
                   />
-                ))}
-            </svg>
-          )}
-
-          {/* Virtual Fence Line */}
-          {cam.online && (
-            <div
-              className={`fence-line ${fenceStatus === 'breach' ? 'breach' : (fenceStatus === 'near_warning' ? 'warning' : 'clear')}`}
-              style={{ top: `${getPrimaryTripwireY(fenceRules, cam.id)}%` }}
-            >
-              <span className={`absolute right-3 bottom-1.5 font-mono text-[9px] font-bold tracking-wider px-2 py-0.5 rounded ${
-                fenceStatus === 'breach'
-                  ? 'bg-rose-950/90 text-rose-400 border border-rose-500/40 animate-pulse'
-                  : (fenceStatus === 'near_warning'
-                      ? 'bg-amber-950/80 text-amber-300 border border-amber-400/50'
-                      : 'bg-emerald-950/80 text-emerald-400 border border-emerald-500/40')
-              }`}>
-                {fenceStatus === 'breach'
-                  ? 'BREACH DETECTED'
-                  : (fenceStatus === 'near_warning'
-                      ? 'BUFFER ZONE'
-                      : `PERIMETER SECURE${fenceRules.some(r => r.cameraId === cam.id && r.enabled) ? ` · ${fenceRules.filter(r => r.cameraId === cam.id && r.enabled).length} RULE(S)` : ''}`)}
-              </span>
+                );
+              })}
             </div>
-          )}
-
-          {/* Clean OSD Watermarks */}
-          {cam.online && (
-            <>
-              {/* Top-Left: Camera ID & Name */}
-              <div className="osd absolute top-3 left-3 font-mono font-semibold text-xs text-white/90 z-[5] pointer-events-none drop-shadow flex items-center gap-2 bg-black/50 backdrop-blur-xs px-2.5 py-1 rounded-md border border-white/10">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                <span>{cam.name}</span>
-              </div>
-
-              {/* Bottom-Left: Live Timestamp */}
-              <div className="osd absolute bottom-3 left-3 font-mono text-[11px] text-white/70 z-[5] pointer-events-none drop-shadow">
-                {timeStamp || new Date().toLocaleTimeString()}
-              </div>
-
-              {/* Bottom-Right: GPS / Location */}
-              <div className="osd absolute bottom-3 right-3 font-mono text-[11px] text-white/70 z-[5] pointer-events-none drop-shadow">
-                {cam.geo || 'GPS LOCKED'}
-              </div>
-            </>
-          )}
-
-          {/* Real-time Bounding Boxes Layer */}
-          {cam.online && !frozenFrameUrl && displayedBoxes.map((b, i) => (
-            <div
-              key={i}
-              className={`dbox ${b.class === 'watchlist' ? 'watchlist' : (b.friendly ? 'friendly' : (b.watch ? 'threat' : ''))}`}
-              style={{
-                left: `${b.left}%`,
-                top: `${b.top}%`,
-                width: `${b.w}%`,
-                height: `${b.h}%`,
-                zIndex: 3
-              }}
-            >
-              <div className="dbox-tag">{b.label}</div>
-            </div>
-          ))}
-
-          {/* Watchlist Match Floating Alert Banner */}
-          {cam.online && !frozenFrameUrl && displayedBoxes.some(b => b.class === 'watchlist') && (
-            <div className="absolute top-12 left-3 z-10 px-3 py-1.5 rounded-lg bg-cyan-950/90 border border-cyan-400 text-cyan-200 text-xs font-bold flex items-center gap-2 shadow-[0_0_16px_rgba(6,182,212,0.5)] animate-pulse">
-              <span className="w-2 h-2 rounded-full bg-cyan-400 animate-ping" />
-              <span>WATCHLIST PERSON FOUND · REFERENCE MATCHED</span>
-            </div>
-          )}
-        </div>
+          </div>
+        ) : (
+          <LiveCameraStage
+            tileCam={cam}
+            boxes={displayedBoxes}
+            camFenceState={cameraFenceStatus[cam.id] || fenceStatus}
+            fenceRules={fenceRules}
+            isSelected
+            isTileWebcam={isCurrentCamWebcam}
+            camStream={activeCamStream}
+            camVideoUrl={localVideoUrl}
+            streamUrl={streamUrls[cam.id] || api.getStreamUrl(cam.id)}
+            hasCamStream={hasActiveCamStream}
+            isHardwareWebcam={isHardwareWebcam}
+            webcamError={webcamError}
+            timeStamp={timeStamp}
+            frozenFrameUrl={frozenFrameUrl}
+            analysisBoxes={analysisBoxes}
+            analysisResult={analysisResult}
+            isProcessing={isProcessing}
+            isInspectionMinimized={isInspectionMinimized}
+            stepInfo={stepInfo}
+            onToggleInspectionDetails={() => setIsInspectionMinimized(prev => !prev)}
+            onResumeLive={handleCaptureSingleFrame}
+            onStartWebcam={startWebcam}
+            onRegisterElement={registerCameraElement}
+            primaryVideoRef={videoRef}
+            primaryActiveStreamRef={activeStreamRef}
+          />
+        )}
 
         {/* Viewport Footer Telemetry */}
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 sm:px-4 py-2 shrink-0 bg-surface border-t border-border-default text-xs text-txt-muted">
           <div className="flex items-center gap-3 sm:gap-5 flex-wrap">
+            {isGridView && (
+              <span className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-semibold">
+                <i className="ti ti-layout-grid text-sm" />
+                <span>{cams.filter(c => c.online).length}/{cams.length} active</span>
+              </span>
+            )}
             <span className="flex items-center gap-1.5">
               <i className="ti ti-users text-sm text-primary" />
               <strong className="text-txt-primary font-mono">{personCount !== null ? personCount : '--'}</strong>
@@ -792,7 +1139,7 @@ export const CamViewport: React.FC = () => {
             </span>
             <span className="flex items-center gap-1.5 truncate">
               <i className="ti ti-map-pin text-primary" />
-              <span className="truncate">{cam.location}</span>
+              <span className="truncate">{isGridView ? 'Multi-Camera Simultaneous AI' : cam.location}</span>
             </span>
           </div>
         </div>

@@ -5,6 +5,7 @@ import { api } from '../../services/api';
 import { getSceneSvg } from '../../services/mockScenes';
 import { Camera, DetectionBox } from '../../types';
 import { SpatialOverlay, SPATIAL_SPRING } from '../Spatial/MotionPrimitives';
+import { PageHeader } from '../PageHeader';
 
 interface HardwareCameraCardProps {
   c: Camera;
@@ -19,7 +20,9 @@ interface HardwareCameraCardProps {
   onSnapshot: (name: string, element: HTMLVideoElement | HTMLCanvasElement | HTMLImageElement | null) => void;
   onFullscreen: (id: string) => void;
   onRemove?: (cam: Camera) => void;
+  onRegisterElement?: (camId: string, el: HTMLVideoElement | HTMLImageElement | null) => void;
   liveDetections?: DetectionBox[];
+  camFenceState?: 'clear' | 'near_warning' | 'breach';
 }
 
 const HardwareCameraCard: React.FC<HardwareCameraCardProps> = ({
@@ -35,25 +38,67 @@ const HardwareCameraCard: React.FC<HardwareCameraCardProps> = ({
   onSnapshot,
   onFullscreen,
   onRemove,
+  onRegisterElement,
   liveDetections,
+  camFenceState = 'clear',
 }) => {
   const imgRef = useRef<HTMLImageElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const activeStream = localStream || webcamStream;
   const hasStreamOrLocal = Boolean(localStream || isHardwareWebcam);
 
+  const renderDetectionBoxes = () => (
+    <>
+      {liveDetections && liveDetections.map((b, i) => (
+        <div
+          key={i}
+          className={`dbox ${b.class === 'watchlist' ? 'watchlist' : (b.friendly ? 'friendly' : (b.watch ? 'threat' : ''))}`}
+          style={{
+            left: `${b.left}%`,
+            top: `${b.top}%`,
+            width: `${b.w}%`,
+            height: `${b.h}%`,
+            zIndex: 3
+          }}
+        >
+          <div className="dbox-tag">{b.label}</div>
+        </div>
+      ))}
+      {liveDetections && liveDetections.some(b => b.class === 'watchlist') && (
+        <div className="absolute top-9 left-2 z-10 px-2 py-0.5 rounded bg-cyan-950/90 border border-cyan-400 text-cyan-200 text-[10px] font-bold flex items-center gap-1.5 shadow-[0_0_12px_rgba(6,182,212,0.5)] animate-pulse">
+          <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-ping" />
+          <span>WATCHLIST PERSON FOUND</span>
+        </div>
+      )}
+    </>
+  );
+
   return (
     <div
-      className="group relative aspect-video rounded-xl overflow-hidden bg-[#050d17] border border-border-strong hover:border-primary hover:shadow-elevated transition-all"
+      className={`group relative aspect-video rounded-xl overflow-hidden bg-[#050d17] border transition-all ${
+        camFenceState === 'breach'
+          ? 'border-rose-500 ring-2 ring-rose-500/75 shadow-elevated'
+          : camFenceState === 'near_warning'
+          ? 'border-amber-400 ring-1 ring-amber-400/60'
+          : 'border-border-strong hover:border-primary hover:shadow-elevated'
+      }`}
     >
       {/* OSD TOP */}
       <div className="absolute top-0 left-0 right-0 z-10 p-2.5 bg-gradient-to-b from-[#050d17]/85 to-transparent flex items-center justify-between text-white font-mono text-[10.5px] pointer-events-none drop-shadow">
         <div className="flex items-center gap-2 min-w-0">
           <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[9px] font-bold tracking-wider shrink-0 ${
-            c.online ? 'bg-emerald-500/80 text-white' : 'bg-rose-500/80 text-white'
+            camFenceState === 'breach'
+              ? 'bg-rose-600 text-white animate-pulse'
+              : c.online
+              ? 'bg-emerald-500/80 text-white'
+              : 'bg-rose-500/80 text-white'
           }`}>
             <span className="w-1.5 h-1.5 rounded-full bg-white" />
-            {c.online ? (localVideoUrl ? 'FILE' : isWebcam ? 'AI LIVE' : 'LIVE') : 'OFFLINE'}
+            {camFenceState === 'breach'
+              ? 'BREACH'
+              : c.online
+              ? (localVideoUrl ? 'FILE AI' : isWebcam ? 'AI LIVE' : 'LIVE')
+              : 'OFFLINE'}
           </span>
           <span className="font-bold truncate">{c.name}</span>
         </div>
@@ -83,7 +128,10 @@ const HardwareCameraCard: React.FC<HardwareCameraCardProps> = ({
         localVideoUrl ? (
           <>
             <video
-              ref={videoRef}
+              ref={el => {
+                videoRef.current = el;
+                onRegisterElement?.(c.id, el);
+              }}
               src={localVideoUrl}
               autoPlay
               loop
@@ -91,27 +139,14 @@ const HardwareCameraCard: React.FC<HardwareCameraCardProps> = ({
               muted
               className="absolute inset-0 w-full h-full object-cover"
             />
-            {liveDetections && liveDetections.map((b, i) => (
-              <div
-                key={i}
-                className={`dbox ${b.class === 'watchlist' ? 'watchlist' : (b.friendly ? 'friendly' : (b.watch ? 'threat' : ''))}`}
-                style={{
-                  left: `${b.left}%`,
-                  top: `${b.top}%`,
-                  width: `${b.w}%`,
-                  height: `${b.h}%`,
-                  zIndex: 3
-                }}
-              >
-                <div className="dbox-tag">{b.label}</div>
-              </div>
-            ))}
+            {renderDetectionBoxes()}
           </>
         ) : isWebcam ? (
           <>
             <video
               ref={el => {
                 videoRef.current = el;
+                onRegisterElement?.(c.id, el);
                 if (el && activeStream && el.srcObject !== activeStream) {
                   el.srcObject = activeStream;
                   el.play().catch(() => {});
@@ -125,29 +160,7 @@ const HardwareCameraCard: React.FC<HardwareCameraCardProps> = ({
                 (e.target as HTMLVideoElement).play().catch(() => {});
               }}
             />
-            {/* Real-time Bounding Boxes Layer */}
-            {liveDetections && liveDetections.map((b, i) => (
-              <div
-                key={i}
-                className={`dbox ${b.class === 'watchlist' ? 'watchlist' : (b.friendly ? 'friendly' : (b.watch ? 'threat' : ''))}`}
-                style={{
-                  left: `${b.left}%`,
-                  top: `${b.top}%`,
-                  width: `${b.w}%`,
-                  height: `${b.h}%`,
-                  zIndex: 3
-                }}
-              >
-                <div className="dbox-tag">{b.label}</div>
-              </div>
-            ))}
-            {/* Watchlist Person Found Banner */}
-            {liveDetections && liveDetections.some(b => b.class === 'watchlist') && (
-              <div className="absolute top-9 left-2 z-10 px-2 py-0.5 rounded bg-cyan-950/90 border border-cyan-400 text-cyan-200 text-[10px] font-bold flex items-center gap-1.5 shadow-[0_0_12px_rgba(6,182,212,0.5)] animate-pulse">
-                <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-ping" />
-                <span>WATCHLIST PERSON FOUND</span>
-              </div>
-            )}
+            {renderDetectionBoxes()}
             {!hasStreamOrLocal && (
               <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-black/60 p-3 text-center">
                 <button
@@ -166,7 +179,11 @@ const HardwareCameraCard: React.FC<HardwareCameraCardProps> = ({
         ) : (
           <>
             <img
-              ref={imgRef}
+              ref={el => {
+                imgRef.current = el;
+                onRegisterElement?.(c.id, el);
+              }}
+              crossOrigin="anonymous"
               src={streamUrl}
               alt={c.name}
               className="absolute inset-0 w-full h-full object-cover"
@@ -176,29 +193,7 @@ const HardwareCameraCard: React.FC<HardwareCameraCardProps> = ({
                 if (fb) fb.style.display = 'block';
               }}
             />
-            {/* Real-time Bounding Boxes Layer */}
-            {liveDetections && liveDetections.map((b, i) => (
-              <div
-                key={i}
-                className={`dbox ${b.class === 'watchlist' ? 'watchlist' : (b.friendly ? 'friendly' : (b.watch ? 'threat' : ''))}`}
-                style={{
-                  left: `${b.left}%`,
-                  top: `${b.top}%`,
-                  width: `${b.w}%`,
-                  height: `${b.h}%`,
-                  zIndex: 3
-                }}
-              >
-                <div className="dbox-tag">{b.label}</div>
-              </div>
-            ))}
-            {/* Watchlist Person Found Banner */}
-            {liveDetections && liveDetections.some(b => b.class === 'watchlist') && (
-              <div className="absolute top-9 left-2 z-10 px-2 py-0.5 rounded bg-cyan-950/90 border border-cyan-400 text-cyan-200 text-[10px] font-bold flex items-center gap-1.5 shadow-[0_0_12px_rgba(6,182,212,0.5)] animate-pulse">
-                <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-ping" />
-                <span>WATCHLIST PERSON FOUND</span>
-              </div>
-            )}
+            {renderDetectionBoxes()}
             <div
               id={`grid-svg-${c.id}`}
               className="absolute inset-0 w-full h-full hidden"
@@ -216,9 +211,9 @@ const HardwareCameraCard: React.FC<HardwareCameraCardProps> = ({
       )}
 
       {/* OSD BOTTOM */}
-      <div className="absolute bottom-0 left-0 right-0 z-10 p-2 bg-gradient-to-t from-[#050d17]/85 to-transparent flex items-center justify-between text-slate-300 font-mono text-[9.5px] pointer-events-none">
-        <span>{c.location}</span>
-        <span className="tabular-nums text-emerald-400 font-bold">{fpsVal} FPS · 1280×720</span>
+      <div className="absolute bottom-0 left-0 right-0 z-10 p-2 bg-gradient-to-t from-[#050d17]/85 to-transparent flex items-center justify-between text-slate-300 font-mono text-[9.5px] pointer-events-none group-hover:opacity-0 group-focus-within:opacity-0 transition-opacity">
+        <span className="truncate max-w-[60%]">{c.location}</span>
+        <span className="tabular-nums text-emerald-400 font-bold shrink-0">{fpsVal} FPS · 1280×720</span>
       </div>
 
       {/* HOVER ACTION TOOLBAR */}
@@ -226,26 +221,17 @@ const HardwareCameraCard: React.FC<HardwareCameraCardProps> = ({
         <button
           onClick={() => onSnapshot(c.name, (localVideoUrl || isWebcam) ? videoRef.current : imgRef.current)}
           title="Forensic Snapshot"
-          className="w-7 h-7 rounded-lg bg-[#0b1e34]/90 hover:bg-[#2e18dc] text-white flex items-center justify-center text-xs transition-colors shadow-xs"
+          className="w-7 h-7 rounded-lg bg-[#0b1e34]/90 hover:bg-[#2e18dc] text-white flex items-center justify-center text-xs transition-colors shadow-xs cursor-pointer"
         >
           <i className="ti ti-camera" aria-hidden="true" />
         </button>
         <button
           onClick={() => onFullscreen(c.id)}
           title="Inspect & Enlarge"
-          className="w-7 h-7 rounded-lg bg-[#0b1e34]/90 hover:bg-[#2e18dc] text-white flex items-center justify-center text-xs transition-colors shadow-xs"
+          className="w-7 h-7 rounded-lg bg-[#0b1e34]/90 hover:bg-[#2e18dc] text-white flex items-center justify-center text-xs transition-colors shadow-xs cursor-pointer"
         >
           <i className="ti ti-maximize" aria-hidden="true" />
         </button>
-        {onRemove && (
-          <button
-            onClick={() => onRemove(c)}
-            title="Remove Camera Feed"
-            className="w-7 h-7 rounded-lg bg-[#0b1e34]/90 hover:bg-rose-600 text-white flex items-center justify-center text-xs transition-colors shadow-xs"
-          >
-            <i className="ti ti-trash" aria-hidden="true" />
-          </button>
-        )}
       </div>
     </div>
   );
@@ -267,6 +253,8 @@ export const CameraGrid: React.FC = () => {
     streamUrls,
     liveDetections,
     cameraDetections,
+    cameraFenceStatus,
+    registerCameraElement,
     addCamera,
     removeCamera,
     localStreams,
@@ -463,84 +451,21 @@ export const CameraGrid: React.FC = () => {
   const emptySlotsCount = Math.max(0, maxCapacity - totalActiveOnWall);
 
   return (
-    <div className="flex-1 h-full overflow-y-auto p-4 md:p-7 lg:p-9 max-w-[1550px] w-full mx-auto space-y-5 bg-transparent">
-      {/* Header */}
-      <div>
-        <div className="text-[11px] text-txt-muted mb-1 flex items-center gap-1.5 font-medium">
-          <span>Operations</span>
-          <span>/</span>
-          <span className="text-primary font-bold">Live Monitor &amp; Camera Wall</span>
-        </div>
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <h1 className="text-2xl md:text-[26px] font-extrabold tracking-tight text-txt-primary font-display m-0 leading-tight">
-            Tactical Video Wall Matrix
-          </h1>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              onClick={handleFullscreenWall}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-[10px] spatial-glass text-xs font-bold text-txt-primary hover:bg-surface/90 hover:-translate-y-0.5 transition-all"
-            >
-              <i className="ti ti-maximize" aria-hidden="true" />
-              <span>Full screen</span>
-            </button>
-            <button
-              onClick={() => setIsAddModalOpen(true)}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-[10px] text-white font-bold text-xs brand-button hover:-translate-y-0.5 transition-all cursor-pointer"
-            >
-              <i className="ti ti-plus" aria-hidden="true" />
-              <span>Add feed</span>
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Unified Spatial Glass Statistics Strip */}
-      <section className="spatial-stats-strip shrink-0" aria-label="Live Video Wall Metrics">
-        <div className="spatial-stat-cell">
-          <div className="flex items-center justify-between gap-2 text-xs font-semibold text-txt-muted">
-            <span>Active feeds</span>
-            <i className="ti ti-video text-base text-primary" aria-hidden="true" />
-          </div>
-          <b className="block text-2xl md:text-[28px] font-extrabold font-mono tracking-tight text-primary mt-1.5 tabular-nums">
-            {String(totalActiveOnWall).padStart(2, '0')}
-          </b>
-        </div>
-
-        <div className="spatial-stat-cell">
-          <div className="flex items-center justify-between gap-2 text-xs font-semibold text-txt-muted">
-            <span>Cameras online</span>
-            <i className="ti ti-device-cctv text-base text-info" aria-hidden="true" />
-          </div>
-          <b className="block text-2xl md:text-[28px] font-extrabold font-mono tracking-tight text-info mt-1.5 tabular-nums">
-            {String(connectedCamsCount).padStart(2, '0')}
-          </b>
-        </div>
-
-        <div className="spatial-stat-cell">
-          <div className="flex items-center justify-between gap-2 text-xs font-semibold text-txt-muted">
-            <span>RTSP streams</span>
-            <i className="ti ti-network text-base text-accent" aria-hidden="true" />
-          </div>
-          <b className="block text-2xl md:text-[28px] font-extrabold font-mono tracking-tight text-accent mt-1.5 tabular-nums">
-            {String(rtspStreamsCount).padStart(2, '0')}
-          </b>
-        </div>
-
-        <div className="spatial-stat-cell">
-          <div className="flex items-center justify-between gap-2 text-xs font-semibold text-txt-muted">
-            <span>Forensic files</span>
-            <i className="ti ti-movie text-base text-status-warning" aria-hidden="true" />
-          </div>
-          <b className="block text-2xl md:text-[28px] font-extrabold font-mono tracking-tight text-status-warning mt-1.5 tabular-nums">
-            {String(simulatedOrFilesCount).padStart(2, '0')}
-          </b>
-        </div>
-      </section>
-
-      {/* Wall Controls Bar */}
-      <div className="spatial-glass flex items-center justify-between gap-3 flex-wrap p-2 px-3">
-        {/* Layout Matrix Selector with Spring Indicator */}
-        <div className="flex items-center bg-surface/65 border border-border-subtle p-1 rounded-[10px] gap-1">
+    <div className="flex-1 h-full overflow-y-auto px-5 md:px-8 py-5 md:py-6 max-w-[1560px] w-full mx-auto space-y-4 bg-transparent">
+      <PageHeader
+        icon="ti-device-cctv"
+        title="Camera feeds"
+        badge={
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-surface/80 border border-border-default text-[11px] font-semibold text-txt-secondary">
+            <span className={`w-1.5 h-1.5 rounded-full ${connectedCamsCount > 0 ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500'}`} />
+            <span>{connectedCamsCount}/{totalActiveOnWall} Online</span>
+            {rtspStreamsCount > 0 && <span className="text-txt-muted">· {rtspStreamsCount} RTSP</span>}
+            {simulatedOrFilesCount > 0 && <span className="text-txt-muted">· {simulatedOrFilesCount} File</span>}
+          </span>
+        }
+      >
+        {/* Layout Matrix Selector */}
+        <div className="flex items-center bg-surface/75 border border-border-default p-0.5 rounded-[9px] gap-0.5 h-8">
           {([
             { id: '2:4', label: '2×2' },
             { id: '3:6', label: '3×2' },
@@ -552,7 +477,7 @@ export const CameraGrid: React.FC = () => {
               <button
                 key={opt.id}
                 onClick={() => setLayout(opt.id)}
-                className={`relative px-3 py-1.5 rounded-[8px] text-xs font-bold transition-colors cursor-pointer ${
+                className={`relative h-full px-2.5 rounded-[7px] text-xs font-bold transition-colors cursor-pointer ${
                   active ? 'text-primary-text' : 'text-txt-secondary hover:text-txt-primary'
                 }`}
               >
@@ -561,7 +486,7 @@ export const CameraGrid: React.FC = () => {
                     layoutId="camgrid-layout-tab"
                     transition={SPATIAL_SPRING}
                     aria-hidden="true"
-                    className="absolute inset-0 rounded-[8px] brand-button pointer-events-none"
+                    className="absolute inset-0 rounded-[7px] brand-button pointer-events-none"
                   />
                 )}
                 <span className="relative z-[1]">{opt.label}</span>
@@ -570,24 +495,32 @@ export const CameraGrid: React.FC = () => {
           })}
         </div>
 
-        <div className="flex items-center gap-2 ml-auto">
-          {hasLocalFeeds && (
-            <button
-              onClick={handleStopAll}
-              className="px-3 py-1.5 rounded-[10px] border border-border-default bg-surface/75 text-xs font-bold text-status-danger hover:bg-status-danger-surface transition-colors"
-            >
-              <i className="ti ti-player-stop" aria-hidden="true" /> Stop all custom
-            </button>
-          )}
+        {hasLocalFeeds && (
           <button
-            onClick={() => setIsAddModalOpen(true)}
-            className="px-3.5 py-1.5 brand-button text-white text-xs font-bold rounded-[10px] transition-all flex items-center gap-1.5"
+            onClick={handleStopAll}
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[9px] border border-border-default bg-surface/75 text-xs font-bold text-status-danger hover:bg-status-danger-surface transition-colors cursor-pointer"
           >
-            <i className="ti ti-plus" aria-hidden="true" />
-            <span>Add Feed</span>
+            <i className="ti ti-player-stop" aria-hidden="true" />
+            <span>Stop custom</span>
           </button>
-        </div>
-      </div>
+        )}
+
+        <button
+          onClick={handleFullscreenWall}
+          className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[9px] spatial-glass text-xs font-semibold text-txt-primary hover:bg-surface/90 transition-colors cursor-pointer"
+        >
+          <i className="ti ti-maximize" aria-hidden="true" />
+          <span className="hidden sm:inline">Full screen</span>
+        </button>
+
+        <button
+          onClick={() => setIsAddModalOpen(true)}
+          className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-[9px] text-white font-bold text-xs brand-button hover:-translate-y-0.5 transition-all cursor-pointer"
+        >
+          <i className="ti ti-plus" aria-hidden="true" />
+          <span>Add feed</span>
+        </button>
+      </PageHeader>
 
       {/* Video Wall Frame (Level 3 glass frame holding unblurred Level 5 feeds) */}
       <div
@@ -615,7 +548,9 @@ export const CameraGrid: React.FC = () => {
                 onSnapshot={handleSnapshot}
                 onFullscreen={openFullscreen}
                 onRemove={handleRemoveFeed}
-                liveDetections={isWebcam ? liveDetections : (cameraDetections[c.id] || [])}
+                onRegisterElement={registerCameraElement}
+                liveDetections={cameraDetections[c.id] || (c.id === activeCamId ? liveDetections : [])}
+                camFenceState={cameraFenceStatus[c.id] || 'clear'}
               />
             );
           })}

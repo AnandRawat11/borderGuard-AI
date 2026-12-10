@@ -99,6 +99,7 @@ export const AlertFeedView: React.FC = () => {
   const [filterCam, setFilterCam] = useState<string>('');
   const [filterState, setFilterState] = useState<string>('');
   const [filterProvenance, setFilterProvenance] = useState<string>('');
+  const [filterEvidenceOnly, setFilterEvidenceOnly] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [viewGrouping, setViewGrouping] = useState<'flat' | 'by-cam' | 'by-type'>('flat');
   const [sortField, setSortField] = useState<SortField>('recorded');
@@ -204,6 +205,7 @@ export const AlertFeedView: React.FC = () => {
       if (filterCam && a.camId !== filterCam) return false;
       if (filterState && (a.state || (a.reviewed ? 'resolved' : 'open')) !== filterState) return false;
       if (filterProvenance && (a.provenance || 'detector') !== filterProvenance) return false;
+      if (filterEvidenceOnly && !(a.snapshot || a.evidenceHash || a.reviewed)) return false;
       if (searchQuery.trim()) {
         const q = searchQuery.trim().toLowerCase();
         const matchId = a.id.toLowerCase().includes(q);
@@ -224,12 +226,12 @@ export const AlertFeedView: React.FC = () => {
       }
       return (a.ts.getTime() - b.ts.getTime()) * factor;
     });
-  }, [sourceAlerts, filterType, filterSev, filterCam, filterState, filterProvenance, searchQuery, sortField, sortDir]);
+  }, [sourceAlerts, filterType, filterSev, filterCam, filterState, filterProvenance, filterEvidenceOnly, searchQuery, sortField, sortDir]);
 
   // Reset pagination when filter/search/grouping changes
   useEffect(() => {
     setPage(1);
-  }, [filterType, filterSev, filterCam, filterState, filterProvenance, searchQuery, viewGrouping]);
+  }, [filterType, filterSev, filterCam, filterState, filterProvenance, filterEvidenceOnly, searchQuery, viewGrouping]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -294,7 +296,7 @@ export const AlertFeedView: React.FC = () => {
   const resolvedStateCount = sourceAlerts.filter(a => a.state === 'resolved' || (a.reviewed && !a.state)).length;
   const fpStateCount = sourceAlerts.filter(a => a.state === 'false_positive').length;
 
-  const activeFilterCount = [filterType, filterSev, filterCam, filterState, filterProvenance].filter(Boolean).length;
+  const activeFilterCount = [filterType, filterSev, filterCam, filterState, filterProvenance].filter(Boolean).length + (filterEvidenceOnly ? 1 : 0);
   const hasAnyFilter = activeFilterCount > 0 || Boolean(searchQuery.trim());
 
   const clearFilters = () => {
@@ -303,6 +305,7 @@ export const AlertFeedView: React.FC = () => {
     setFilterCam('');
     setFilterState('');
     setFilterProvenance('');
+    setFilterEvidenceOnly(false);
     setSearchQuery('');
   };
 
@@ -442,10 +445,15 @@ export const AlertFeedView: React.FC = () => {
       {/* Main Clean Enterprise Surface */}
       <div className="bg-surface rounded-[12px] border border-border-default/80 px-5 py-6 sm:px-8 sm:py-7">
         {/* Page Heading */}
-        <header className="flex items-center justify-between gap-4">
-          <h1 className="text-2xl md:text-[26px] font-extrabold tracking-tight text-txt-primary font-display m-0 leading-tight">
-            Alert feed
-          </h1>
+        <header className="flex items-center justify-between gap-4 pb-3 border-b border-border-subtle">
+          <div className="flex items-center gap-2.5">
+            <span className="w-8 h-8 rounded-[9px] bg-primary-surface/80 border border-primary-border/60 text-primary flex items-center justify-center shrink-0">
+              <i className="ti ti-bell-ringing text-base" aria-hidden="true" />
+            </span>
+            <h1 className="text-[16px] md:text-[17px] font-bold tracking-tight text-txt-primary font-display m-0 leading-snug">
+              Alert feed
+            </h1>
+          </div>
 
           <div
             className={`inline-flex items-center gap-2 text-xs font-semibold shrink-0 ${connectionState.textClass}`}
@@ -693,6 +701,18 @@ export const AlertFeedView: React.FC = () => {
                       <option value="simulation">Simulation</option>
                     </select>
                   </div>
+
+                  <label className="flex items-center gap-2 pt-1 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={filterEvidenceOnly}
+                      onChange={e => setFilterEvidenceOnly(e.target.checked)}
+                      className="rounded border-border-default text-primary focus:ring-primary"
+                    />
+                    <span className="text-[12px] font-medium text-txt-primary">
+                      Evidence vault only (snapshot / SHA-256 hash)
+                    </span>
+                  </label>
                 </div>
               </motion.div>
             )}

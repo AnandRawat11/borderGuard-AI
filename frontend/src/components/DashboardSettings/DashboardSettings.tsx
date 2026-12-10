@@ -6,6 +6,7 @@ import {
   Agent37KeyStatus,
 } from '../../services/agent37';
 import { useApp, DEMO_MODE } from '../../context/AppContext';
+import { PageHeader } from '../PageHeader';
 
 export const DashboardSettings: React.FC = () => {
   const { currentUser, showNotice } = useApp();
@@ -130,20 +131,14 @@ export const DashboardSettings: React.FC = () => {
 
   if (!isAdmin) {
     return (
-      <div className="flex-1 flex flex-col overflow-hidden bg-transparent">
-        <div className="spatial-glass-nav border-b border-border-default px-6 py-4 shrink-0">
-          <div className="flex items-center justify-between gap-3 flex-wrap">
-            <div className="flex items-center gap-2.5">
-              <i className="ti ti-settings text-primary text-lg" aria-hidden="true" />
-              <h1 className="text-[15px] font-bold font-display text-txt-primary">Dashboard Settings</h1>
-            </div>
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-border-default bg-surface/70 text-[11px] font-semibold text-txt-muted">
-              <i className="ti ti-lock text-xs" />
-              Administrator access required
-            </span>
-          </div>
-        </div>
-        <div className="flex-1 flex items-center justify-center p-6">
+      <div className="flex-1 h-full overflow-y-auto px-5 md:px-8 py-5 md:py-6 max-w-[1560px] w-full mx-auto space-y-5 bg-transparent">
+        <PageHeader icon="ti-adjustments" title="Dashboard config">
+          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-border-default bg-surface/70 text-[11px] font-semibold text-txt-muted">
+            <i className="ti ti-lock text-xs" />
+            Administrator access required
+          </span>
+        </PageHeader>
+        <div className="flex items-center justify-center py-12">
           <div className="spatial-glass px-8 py-7 text-center max-w-sm">
             <i className="ti ti-lock text-status-danger text-2xl block mx-auto mb-2.5" aria-hidden="true" />
             <div className="text-[14px] font-bold text-txt-primary mb-1">Access Restricted</div>
@@ -155,19 +150,13 @@ export const DashboardSettings: React.FC = () => {
   }
 
   return (
-    <div className="flex-1 flex flex-col overflow-hidden bg-transparent">
-      {/* Header */}
-      <div className="spatial-glass-nav border-b border-border-default px-6 py-4 shrink-0">
-        <div className="flex items-center gap-2.5">
-          <i className="ti ti-settings text-primary text-lg" aria-hidden="true" />
-          <h1 className="text-[15px] font-bold font-display text-txt-primary tracking-tight">Dashboard Settings</h1>
-          <span className="ml-auto text-[10px] font-bold text-primary bg-primary-surface px-3 py-1 rounded-full border border-primary-border/70">
+    <div className="flex-1 h-full overflow-y-auto px-5 md:px-8 py-5 md:py-6 max-w-[1560px] w-full mx-auto space-y-5 bg-transparent">
+      <div className="max-w-[1100px] mx-auto space-y-5">
+        <PageHeader icon="ti-adjustments" title="Dashboard config">
+          <span className="text-[10px] font-bold text-primary bg-primary-surface px-3 py-1 rounded-full border border-primary-border/70">
             ADMIN ONLY
           </span>
-        </div>
-      </div>
-
-      <div className="flex-1 overflow-y-auto p-6 space-y-5 max-w-[1100px] w-full mx-auto">
+        </PageHeader>
         <div className="spatial-glass overflow-hidden">
           <div className="px-5 py-3.5 border-b border-border-subtle flex items-center gap-2.5">
             <i className="ti ti-brain text-primary text-base" aria-hidden="true" />

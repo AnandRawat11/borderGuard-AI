@@ -421,7 +421,7 @@ h1, h2, h3, h4, .font-display {
   right: 42px;
   width: 148px;
   height: 148px;
-  opacity: 0.34;
+  opacity: 0.14;
   animation: spatial-float var(--motion-float) var(--ease-spatial) infinite;
 }
 
@@ -431,7 +431,7 @@ h1, h2, h3, h4, .font-display {
   left: 268px;
   width: 96px;
   height: 96px;
-  opacity: 0.26;
+  opacity: 0.10;
   background: radial-gradient(
     circle at 30% 24%,
     #FFFFFF 2%,
@@ -445,13 +445,13 @@ h1, h2, h3, h4, .font-display {
 .spatial-orb-mini {
   width: 84px;
   height: 84px;
-  opacity: 0.55;
+  opacity: 0.22;
   animation: spatial-float 7s var(--ease-spatial) infinite;
 }
 
 [data-theme="dark"] .spatial-orb,
 .dark .spatial-orb {
-  opacity: 0.18;
+  opacity: 0.08;
 }
 
 @keyframes spatial-float {

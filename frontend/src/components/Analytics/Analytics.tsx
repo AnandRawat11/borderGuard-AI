@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { motion } from 'motion/react';
 import { useApp, TYPE_META } from '../../context/AppContext';
+import { PageHeader } from '../PageHeader';
 import { SpatialOverlay, SPATIAL_SPRING } from '../Spatial/MotionPrimitives';
 
 export const Analytics: React.FC = () => {
@@ -229,47 +230,36 @@ export const Analytics: React.FC = () => {
   }, [alerts, timelineFilter, searchQuery]);
 
   return (
-    <div className="flex-1 h-full overflow-y-auto min-h-0 p-4 md:p-7 lg:p-9 max-w-[1550px] w-full mx-auto space-y-6 bg-transparent text-txt-primary scroll-smooth">
-      {/* Header */}
-      <header className="shrink-0">
-        <div className="text-[11px] text-txt-muted mb-1 flex items-center gap-1.5 font-medium">
-          <span>Workspace</span>
-          <span>/</span>
-          <span className="text-info font-bold">Activity &amp; Event Timeline</span>
-        </div>
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <h1 className="text-2xl md:text-[26px] font-extrabold tracking-tight text-txt-primary font-display m-0 leading-tight">
-            Activity &amp; Event Timeline
-          </h1>
-
-          <div className="flex items-center gap-2 min-w-0 flex-wrap xl:shrink-0">
-            {demoMode && (
-              <button
-                onClick={triggerWeaponDemo}
-                title="Simulate firearm or combat blade detection"
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[10px] bg-status-danger-surface/85 border border-status-danger-border text-status-danger text-xs font-bold hover:bg-status-danger-surface transition-all cursor-pointer"
-              >
-                <i className="ti ti-flame text-sm" />
-                <span>Simulate Weapon (K)</span>
-              </button>
-            )}
-            <button
-              onClick={() => goToPage('alerts')}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-[10px] spatial-glass text-xs font-bold text-txt-primary hover:bg-surface/90 hover:-translate-y-0.5 transition-all cursor-pointer"
-            >
-              <i className="ti ti-archive text-sm" />
-              <span>Open Evidence Vault</span>
-            </button>
-            <button
-              onClick={() => goToPage('camgrid')}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-[10px] text-white font-bold text-xs brand-button hover:-translate-y-0.5 transition-all cursor-pointer"
-            >
-              <i className="ti ti-layout-grid text-sm" />
-              <span>Camera Wall</span>
-            </button>
-          </div>
-        </div>
-      </header>
+    <div className="flex-1 h-full overflow-y-auto min-h-0 px-5 md:px-8 py-5 md:py-6 max-w-[1560px] w-full mx-auto space-y-5 bg-transparent text-txt-primary scroll-smooth">
+      <PageHeader
+        icon="ti-history"
+        title="Event timeline"
+      >
+        {demoMode && (
+          <button
+            onClick={triggerWeaponDemo}
+            title="Simulate firearm or combat blade detection"
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[9px] bg-status-danger-surface/85 border border-status-danger-border text-status-danger text-xs font-bold hover:bg-status-danger-surface transition-all cursor-pointer"
+          >
+            <i className="ti ti-flame text-sm" />
+            <span>Simulate Weapon (K)</span>
+          </button>
+        )}
+        <button
+          onClick={() => goToPage('alerts')}
+          className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[9px] spatial-glass text-xs font-semibold text-txt-primary hover:bg-surface/90 transition-colors cursor-pointer"
+        >
+          <i className="ti ti-bell-ringing text-sm" />
+          <span>Alert feed</span>
+        </button>
+        <button
+          onClick={() => goToPage('camgrid')}
+          className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-[9px] text-white font-bold text-xs brand-button hover:-translate-y-0.5 transition-all cursor-pointer"
+        >
+          <i className="ti ti-layout-grid text-sm" />
+          <span>Camera feeds</span>
+        </button>
+      </PageHeader>
 
       {/* Unified Spatial Glass Statistics Strip */}
       <section className="spatial-stats-strip shrink-0" aria-label="Tactical KPI Summary">

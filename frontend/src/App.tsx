@@ -77,8 +77,7 @@ export const App: React.FC = () => {
               ) : (
                 <SpatialPageShell key={currentPage} className="flex-1 flex overflow-hidden min-h-0 min-w-0">
                   {currentPage === 'dashboard' && <DashboardHome />}
-                  {currentPage === 'alerts' && <AlertsLog mode="alerts" />}
-                  {currentPage === 'vault' && <AlertsLog mode="vault" />}
+                  {(currentPage === 'alerts' || currentPage === 'vault') && <AlertsLog />}
                   {currentPage === 'analytics' && <Analytics />}
                   {currentPage === 'models' && <AiPipeline />}
                   {currentPage === 'cam-config' && <CameraConfig />}

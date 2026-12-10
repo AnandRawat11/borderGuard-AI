@@ -1,7 +1,11 @@
 import React, { useState } from 'react';
 import { useApp, TYPE_META } from '../../context/AppContext';
 
-export const AlertsPanel: React.FC = () => {
+interface AlertsPanelProps {
+  onCollapse?: () => void;
+}
+
+export const AlertsPanel: React.FC<AlertsPanelProps> = ({ onCollapse }) => {
   const { alerts, openLightbox } = useApp();
   const [filter, setFilter] = useState<string>('all');
 
@@ -37,11 +41,24 @@ export const AlertsPanel: React.FC = () => {
     <div className="spatial-glass-nav w-full md:w-[320px] md:min-w-[320px] min-h-[200px] md:min-h-0 md:h-auto border-t md:border-t-0 md:border-l border-border-default flex flex-col overflow-hidden select-none">
       {/* Header */}
       <div className="p-3 px-3.5 pb-2.5 border-b border-border-subtle shrink-0">
-        <div className="flex items-center justify-between mb-2">
+        <div className="flex items-center justify-between gap-2 mb-2">
           <span className="text-xs font-bold font-display text-txt-primary">Live Alert Stream</span>
-          <span className="text-[10px] font-bold bg-rose-500/10 text-rose-500 border border-rose-500/25 px-2 py-0.5 rounded-full">
-            {pendingCount} open
-          </span>
+          <div className="flex items-center gap-1.5">
+            <span className="text-[10px] font-bold bg-rose-500/10 text-rose-500 border border-rose-500/25 px-2 py-0.5 rounded-full">
+              {pendingCount} open
+            </span>
+            {onCollapse && (
+              <button
+                type="button"
+                onClick={onCollapse}
+                title="Collapse alert stream for full-width camera view"
+                aria-label="Collapse alert stream"
+                className="w-6 h-6 rounded-[7px] border border-border-default bg-surface/70 hover:bg-surface text-txt-muted hover:text-txt-primary flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <i className="ti ti-chevron-right text-xs" aria-hidden="true" />
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Filter Pills */}

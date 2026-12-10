@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useRef } from 'react';
 import { useApp } from '../../context/AppContext';
+import { PageHeader } from '../PageHeader';
 
 export const DashboardHome: React.FC = () => {
   const { cams, alerts, openLightbox, showNotice, goToPage } = useApp();
@@ -107,41 +108,26 @@ export const DashboardHome: React.FC = () => {
   };
 
   return (
-    <div className="dashboard-shell flex-1 h-full overflow-y-auto px-4 md:px-8 py-5 max-w-[1650px] w-full mx-auto space-y-5">
-      
-      {/* =========================================================================
-          PAGE HEADER
-          ========================================================================= */}
-      <header className="shrink-0">
-        <div className="text-[11px] text-txt-muted mb-1 flex items-center gap-1.5 font-medium">
-          <span>Operations</span>
-          <span>/</span>
-          <span className="text-primary font-bold">Overview</span>
-        </div>
-
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <h1 className="text-2xl md:text-[26px] font-extrabold tracking-tight text-txt-primary m-0 leading-tight font-display">
-            Surveillance overview
-          </h1>
-
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              onClick={handleExportSitRep}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] spatial-glass text-xs font-semibold text-txt-primary hover:bg-surface/90 hover:-translate-y-0.5 transition-all cursor-pointer"
-            >
-              <i className="ti ti-download" aria-hidden="true" />
-              <span>Export view</span>
-            </button>
-            <button
-              onClick={() => goToPage('vault')}
-              className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-[10px] text-white font-bold text-xs brand-button hover:-translate-y-0.5 transition-all cursor-pointer"
-            >
-              <i className="ti ti-archive" aria-hidden="true" />
-              <span>Open evidence vault</span>
-            </button>
-          </div>
-        </div>
-      </header>
+    <div className="dashboard-shell flex-1 h-full overflow-y-auto px-5 md:px-8 py-5 md:py-6 max-w-[1560px] w-full mx-auto space-y-5">
+      <PageHeader
+        icon="ti-layout-dashboard"
+        title="Overview"
+      >
+        <button
+          onClick={handleExportSitRep}
+          className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[9px] spatial-glass text-xs font-semibold text-txt-primary hover:bg-surface/90 transition-colors cursor-pointer"
+        >
+          <i className="ti ti-download" aria-hidden="true" />
+          <span>Export view</span>
+        </button>
+        <button
+          onClick={() => goToPage('alerts')}
+          className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-[9px] text-white font-bold text-xs brand-button hover:-translate-y-0.5 transition-all cursor-pointer"
+        >
+          <i className="ti ti-bell-ringing" aria-hidden="true" />
+          <span>Open alert feed</span>
+        </button>
+      </PageHeader>
 
       {/* =========================================================================
           QUICK ACTION BAR
@@ -180,9 +166,9 @@ export const DashboardHome: React.FC = () => {
         </div>
 
         {/* CARD 2: BLUE */}
-        <div className="metric blue" onClick={() => goToPage('vault')}>
+        <div className="metric blue" onClick={() => goToPage('alerts')}>
           <div className="metric-head">
-            Evidence records <span className="metric-icon"><i className="ti ti-archive" aria-hidden="true" /></span>
+            Alert &amp; evidence logs <span className="metric-icon"><i className="ti ti-archive" aria-hidden="true" /></span>
           </div>
           <b>{String(alerts.length).padStart(2, '0')}</b>
           <small>Records returned by the API</small>

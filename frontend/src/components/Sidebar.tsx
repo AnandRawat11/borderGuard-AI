@@ -29,7 +29,6 @@ export const Sidebar: React.FC = () => {
   } = useApp();
 
   const criticalCount = alerts.filter(a => a.sev === 'high' && !a.reviewed).length;
-  const evidenceCount = alerts.filter(a => Boolean(a.snapshot || a.evidenceHash || a.reviewed)).length;
   const isAdmin = currentUser?.role === 'admin';
 
   useEffect(() => {
@@ -49,7 +48,6 @@ export const Sidebar: React.FC = () => {
 
   const workspaceNav: NavItem[] = [
     { id: 'dashboard', label: 'Overview', icon: 'ti-layout-dashboard' },
-    { id: 'vault', label: 'Evidence vault', icon: 'ti-archive', count: evidenceCount },
     { id: 'analytics', label: 'Event timeline', icon: 'ti-history' },
   ];
 
