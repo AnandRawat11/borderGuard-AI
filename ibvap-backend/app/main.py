@@ -211,10 +211,12 @@ def detect_reference_faces(image: np.ndarray) -> List[List[int]]:
                         except Exception:
                             pass
 
-    # Stage 0: YuNet neural face detector (handles angled/low-light portraits accurately)
+    # Stage 0: YuNet neural face detector (handles angled/rotated/low-light portraits without loading a separate YOLO session)
+    yunet_active = False
     try:
         if watchlist_matcher.is_available():
-            yunet_faces = watchlist_matcher._detect_and_embed(image)
+            yunet_active = True
+            yunet_faces = watchlist_matcher._detect_with_fallbacks(image, try_rotations=True)
             if yunet_faces:
                 return [
                     [int(box[0] * w), int(box[1] * h), max(1, int((box[2] - box[0]) * w)), max(1, int((box[3] - box[1]) * h))]
@@ -223,27 +225,28 @@ def detect_reference_faces(image: np.ndarray) -> List[List[int]]:
     except Exception:
         pass
 
-    # Fallback 1: YOLO detector
-    try:
-        yolo = get_watchlist_yolo_detector()
-        if yolo and yolo.is_loaded:
-            for angle, rot_img in rotations:
-                detections = yolo.detect(rot_img)
-                for det in detections:
-                    if det.get("class_name") in ("person", "face"):
-                        box_px = det.get("box_px")
-                        if isinstance(box_px, (list, tuple)) and len(box_px) == 4:
-                            bx, by, bw, bh = [float(v) for v in box_px]
-                        else:
-                            x1, y1, x2, y2 = [float(v) for v in det["box"]]
-                            bx, by, bw, bh = x1, y1, max(1.0, x2 - x1), max(1.0, y2 - y1)
-                        face_w = int(bw * 0.6)
-                        face_h = int(bh * 0.35)
-                        face_x = int(bx + (bw - face_w) / 2)
-                        face_y = int(by)
-                        return [[max(0, face_x), max(0, face_y), min(w, face_w), min(h, face_h)]]
-    except Exception:
-        pass
+    # Fallback 1: YOLO detector (skip if YuNet is already active to save RAM on 512MB instances)
+    if not yunet_active:
+        try:
+            yolo = get_watchlist_yolo_detector()
+            if yolo and yolo.is_loaded:
+                for angle, rot_img in rotations:
+                    detections = yolo.detect(rot_img)
+                    for det in detections:
+                        if det.get("class_name") in ("person", "face"):
+                            box_px = det.get("box_px")
+                            if isinstance(box_px, (list, tuple)) and len(box_px) == 4:
+                                bx, by, bw, bh = [float(v) for v in box_px]
+                            else:
+                                x1, y1, x2, y2 = [float(v) for v in det["box"]]
+                                bx, by, bw, bh = x1, y1, max(1.0, x2 - x1), max(1.0, y2 - y1)
+                            face_w = int(bw * 0.6)
+                            face_h = int(bh * 0.35)
+                            face_x = int(bx + (bw - face_w) / 2)
+                            face_y = int(by)
+                            return [[max(0, face_x), max(0, face_y), min(w, face_w), min(h, face_h)]]
+        except Exception:
+            pass
 
     return []
 

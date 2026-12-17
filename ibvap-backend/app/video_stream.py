@@ -260,11 +260,12 @@ class BoundedFrameQueue:
 
 class VideoCaptureWorker:
     """Asynchronous video ingestion and analytics worker (FR-1, FR-2)."""
-    def __init__(self, cam_id: str, source_uri: str, max_queue_size: int = 30, session_factory=None):
+    def __init__(self, cam_id: str, source_uri: str, max_queue_size: Optional[int] = None, session_factory=None):
         self.cam_id = cam_id
         self.source_uri = source_uri
         self.session_factory = session_factory or SessionLocal
-        self.queue = BoundedFrameQueue(maxsize=max_queue_size)
+        resolved_qsize = max_queue_size if max_queue_size is not None else int(os.getenv("IBVAP_CAPTURE_QUEUE_MAXSIZE", "6"))
+        self.queue = BoundedFrameQueue(maxsize=max(2, resolved_qsize))
         self.tracker = ObjectTracker(cam_id)
         self.detector = get_detector_instance()
         

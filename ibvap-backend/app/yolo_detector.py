@@ -138,6 +138,9 @@ class YOLODetector:
                 opts = ort.SessionOptions()
                 opts.log_severity_level = 3
                 opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+                # Disable large CPU arena pre-allocation so small containers (e.g. 512MB) stay within RAM limits
+                opts.enable_cpu_mem_arena = False
+                opts.enable_mem_pattern = False
                 # Keep CPU threading strictly bounded so multi-camera or fallback inference never pegs 100% CPU
                 max_safe_threads = max(2, (os.cpu_count() or 2) // 2)
                 configured_threads = int(os.getenv("IBVAP_ORT_THREADS", str(min(2, max_safe_threads))))

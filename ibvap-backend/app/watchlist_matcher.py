@@ -31,7 +31,8 @@ _lock = threading.Lock()
 _detector: Any = None
 _recognizer: Any = None
 _load_attempted = False
-# Cache key: (entry_id, sha256) -> list of 128-D SFace feature arrays
+# Cache key: (entry_id, sha256) -> list of 128-D SFace feature arrays (bounded to prevent unbounded growth)
+_MAX_EMBEDDING_CACHE_ENTRIES = int(os.getenv("IBVAP_WATCHLIST_CACHE_MAX", "128"))
 _embedding_cache: Dict[Tuple[str, str], List[np.ndarray]] = {}
 
 
@@ -116,7 +117,7 @@ def _detect_and_embed(image_bgr: np.ndarray) -> List[Tuple[List[float], np.ndarr
     if orig_h < 20 or orig_w < 20:
         return []
 
-    max_side = 960.0
+    max_side = 640.0
     scale = min(1.0, max_side / max(orig_w, orig_h))
     if scale < 1.0:
         proc = cv2.resize(
@@ -227,6 +228,9 @@ def _get_entry_embeddings(entry: models.WatchlistEntry) -> List[np.ndarray]:
 
     if features:
         with _lock:
+            if len(_embedding_cache) >= _MAX_EMBEDDING_CACHE_ENTRIES and cache_key not in _embedding_cache:
+                oldest_key = next(iter(_embedding_cache))
+                _embedding_cache.pop(oldest_key, None)
             _embedding_cache[cache_key] = features
     return features
 
