@@ -539,10 +539,14 @@ def root(request: Request):
 @app.on_event("startup")
 async def on_startup():
     rule_engine.set_main_event_loop(asyncio.get_running_loop())
-    db = next(get_db())
+    db = SessionLocal()
     try:
         seed.run_seed(db)
         model_registry.registry.sync_from_db(db)
+    except Exception as startup_err:
+        db.rollback()
+        logger.exception("Startup database initialization failed: %s", startup_err)
+        raise
     finally:
         db.close()
 

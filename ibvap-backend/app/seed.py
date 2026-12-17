@@ -4,12 +4,15 @@ All seeded alerts are tagged with `provenance='simulation'` per PRD v2.0 FR-4.8
 so operators can filter real detector alerts from simulation benchmarks.
 """
 from datetime import datetime, timedelta
+import logging
 import os
 from sqlalchemy.orm import Session
 
 from . import models
 from .security import hash_password, encrypt_field
 from .ledger import append_to_ledger
+
+logger = logging.getLogger("ibvap.seed")
 
 INITIAL_SITES = [
     dict(id="site-alpha", name="Sector North BOP Alpha", region="Northern Frontier", timezone="UTC", retention_days=90),
@@ -68,74 +71,124 @@ DEMO_USERS = [
 
 
 def run_seed(db: Session):
-    if db.query(models.Site).count() == 0:
+    """Idempotently seed parent-first baseline records (sites -> cameras -> fence_rules).
+
+    Checks each record by primary key rather than table row count so partially
+    populated databases (e.g. a site or camera exists while another default
+    camera is missing) never cause ForeignKeyViolation errors on dependent rows.
+    """
+    try:
+        # 1. Parent sites must exist and be flushed before cameras or rules.
+        existing_site_ids = {row[0] for row in db.query(models.Site.id).all()}
         for s in INITIAL_SITES:
-            db.add(models.Site(**s))
-        db.commit()
+            if s["id"] not in existing_site_ids:
+                db.add(models.Site(**s))
+                existing_site_ids.add(s["id"])
+        db.flush()
 
-    if db.query(models.Camera).count() == 0:
+        # 2. Cameras depend on sites and must be flushed before fence_rules or alerts.
+        existing_cam_ids = {row[0] for row in db.query(models.Camera.id).all()}
         for c in INITIAL_CAMS:
-            db.add(models.Camera(**c))
-        db.commit()
+            if c["id"] not in existing_cam_ids:
+                site_id = c.get("site_id", "site-alpha")
+                if site_id not in existing_site_ids:
+                    logger.warning(
+                        "Skipping seed camera '%s': parent site '%s' missing.",
+                        c["id"],
+                        site_id,
+                    )
+                    continue
+                db.add(models.Camera(**c))
+                existing_cam_ids.add(c["id"])
+        db.flush()
 
-    if db.query(models.FenceRule).count() == 0:
+        # 3. Fence rules depend on both sites and cameras.
+        existing_rule_ids = {row[0] for row in db.query(models.FenceRule.id).all()}
         for r in INITIAL_FENCE_RULES:
-            db.add(models.FenceRule(**r))
+            if r["id"] not in existing_rule_ids:
+                site_id = r.get("site_id", "site-alpha")
+                camera_id = r["camera_id"]
+                if site_id not in existing_site_ids or camera_id not in existing_cam_ids:
+                    logger.warning(
+                        "Skipping seed fence rule '%s': parent site '%s' or camera '%s' missing.",
+                        r["id"],
+                        site_id,
+                        camera_id,
+                    )
+                    continue
+                db.add(models.FenceRule(**r))
+                existing_rule_ids.add(r["id"])
+        db.flush()
+
+        # 4. Demo users (non-production only, idempotent by username).
+        seed_demo_users = (
+            os.getenv("IBVAP_SEED_DEMO_USERS", "true").lower() == "true"
+            and os.getenv("IBVAP_ENV", "development").lower() != "production"
+        )
+        if seed_demo_users:
+            existing_users = {u.username.lower(): u for u in db.query(models.User).all()}
+            for username, password, role in DEMO_USERS:
+                existing = existing_users.get(username.lower())
+                if not existing:
+                    db.add(models.User(
+                        username=username,
+                        email=f"{username}@borderguard.local",
+                        hashed_password=hash_password(password),
+                        role=role,
+                    ))
+                elif not getattr(existing, "email", None):
+                    existing.email = f"{username}@borderguard.local"
+
         db.commit()
 
-    seed_demo_alerts = os.getenv("IBVAP_SEED_DEMO_ALERTS", "false").lower() == "true"
-    if seed_demo_alerts and db.query(models.Alert).count() == 0:
-        seq = 1
-        cams_by_id = {c["id"]: c for c in INITIAL_CAMS}
-        for type_, cam_id, mins_ago, detail, reviewed, state in INITIAL_ALERTS:
-            cam = cams_by_id[cam_id]
-            alert_ts = datetime.utcnow() - timedelta(minutes=mins_ago)
-            alert = models.Alert(
-                id=f"EVT-{seq:04d}",
-                site_id=cam.get("site_id", "site-alpha"),
-                type=type_,
-                sev=TYPE_SEV[type_],
-                cam_id=cam_id,
-                cam_name=cam["name"],
-                location=cam["location"],
-                confidence=80 + (seq * 3) % 20,
-                track_id=f"#{100 + seq * 7}",
-                detail_enc=encrypt_field(detail),
-                reviewed=reviewed,
-                state=state,
-                provenance="simulation",
-                model_version="8.2.0",
-                rule_id=f"rule-{cam_id}-01",
-                rule_version="1.0",
-                source_frame_time=alert_ts,
-                ts=alert_ts,
-                snapshot_enc=None,
-            )
-            db.add(alert)
-            db.commit()
-            db.refresh(alert)
-            append_to_ledger(db, alert)
-            seq += 1
-
-    seed_demo_users = (
-        os.getenv("IBVAP_SEED_DEMO_USERS", "true").lower() == "true"
-        and os.getenv("IBVAP_ENV", "development").lower() != "production"
-    )
-    if seed_demo_users:
-        existing_users = {u.username.lower(): u for u in db.query(models.User).all()}
-        changed = False
-        for username, password, role in DEMO_USERS:
-            existing = existing_users.get(username.lower())
-            if not existing:
-                db.add(models.User(
-                    username=username,
-                    email=f"{username}@borderguard.local",
-                    hashed_password=hash_password(password),
-                    role=role,
-                ))
-                changed = True
-            elif not getattr(existing, "email", None):
-                existing.email = f"{username}@borderguard.local"
-                changed = True
-        if changed:
-            db.commit()
+        # 5. Optional simulation alerts (depend on sites & cameras; ledger appends per alert).
+        seed_demo_alerts = os.getenv("IBVAP_SEED_DEMO_ALERTS", "false").lower() == "true"
+        if seed_demo_alerts:
+            existing_alert_ids = {row[0] for row in db.query(models.Alert.id).all()}
+            cams_by_id = {c["id"]: c for c in INITIAL_CAMS}
+            for seq, (type_, cam_id, mins_ago, detail, reviewed, state) in enumerate(INITIAL_ALERTS, start=1):
+                alert_id = f"EVT-{seq:04d}"
+                if alert_id in existing_alert_ids:
+                    continue
+                cam = cams_by_id.get(cam_id)
+                site_id = (cam or {}).get("site_id", "site-alpha")
+                if not cam or cam_id not in existing_cam_ids or site_id not in existing_site_ids:
+                    logger.warning(
+                        "Skipping seed alert '%s': parent site '%s' or camera '%s' missing.",
+                        alert_id,
+                        site_id,
+                        cam_id,
+                    )
+                    continue
+                alert_ts = datetime.utcnow() - timedelta(minutes=mins_ago)
+                alert = models.Alert(
+                    id=alert_id,
+                    site_id=site_id,
+                    type=type_,
+                    sev=TYPE_SEV[type_],
+                    cam_id=cam_id,
+                    cam_name=cam["name"],
+                    location=cam["location"],
+                    confidence=80 + (seq * 3) % 20,
+                    track_id=f"#{100 + seq * 7}",
+                    detail_enc=encrypt_field(detail),
+                    reviewed=reviewed,
+                    state=state,
+                    provenance="simulation",
+                    model_version="8.2.0",
+                    rule_id=f"rule-{cam_id}-01",
+                    rule_version="1.0",
+                    source_frame_time=alert_ts,
+                    ts=alert_ts,
+                    snapshot_enc=None,
+                )
+                db.add(alert)
+                db.flush()
+                db.commit()
+                db.refresh(alert)
+                append_to_ledger(db, alert)
+                existing_alert_ids.add(alert_id)
+    except Exception as exc:
+        db.rollback()
+        logger.exception("Database seeding failed; transaction rolled back: %s", exc)
+        raise
