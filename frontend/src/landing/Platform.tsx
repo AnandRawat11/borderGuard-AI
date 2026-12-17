@@ -13,7 +13,7 @@ export function Platform() {
     <div className="ib-wrap">
       <div className="ib-kicker"><span aria-hidden="true" />The platform</div>
       <div className="bg-platform-head">
-        <h2 id="bg-platform-title" className="bg-title">Inside the workspace.</h2>
+        <h2 id="bg-platform-title" className="bg-title">Inside the<br /><em>workspace.</em></h2>
         <div className="ib-view-switch bg-view-switch" role="group" aria-label="Workspace previews">
           {views.map((entry, i) => <button key={entry.name} type="button"
             aria-pressed={i === view} aria-controls="ib-view-preview" onClick={() => {
