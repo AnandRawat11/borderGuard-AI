@@ -26,9 +26,16 @@ def _load_or_create_key() -> bytes:
         with open(_KEY_PATH, "rb") as f:
             return f.read()
     key = AESGCM.generate_key(bit_length=256)
-    with open(_KEY_PATH, "wb") as f:
-        f.write(key)
-    return key
+    try:
+        fd = os.open(_KEY_PATH, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        try:
+            os.write(fd, key)
+        finally:
+            os.close(fd)
+        return key
+    except FileExistsError:
+        with open(_KEY_PATH, "rb") as f:
+            return f.read()
 
 
 _V1_AES_KEY = os.getenv("IBVAP_AES_KEY_B64")
@@ -62,7 +69,7 @@ def encrypt_field(plaintext: Optional[str], key_version: Optional[str] = None) -
     return f"{ver}:{payload_b64}"
 
 
-def decrypt_field(blob: Optional[str]) -> Optional[str]:
+def decrypt_field(blob: Optional[str], fallback: Optional[str] = None) -> Optional[str]:
     """Decrypts versioned or legacy AES-256-GCM ciphertext."""
     if blob is None:
         return None
@@ -74,12 +81,14 @@ def decrypt_field(blob: Optional[str]) -> Optional[str]:
             if parts[0] in _KEY_STORE:
                 ver, data_b64 = parts[0], parts[1]
 
-        cipher = _KEY_STORE.get(ver, _KEY_STORE["v1"])
+        cipher = _KEY_STORE.get(ver)
+        if cipher is None:
+            return fallback
         raw = base64.b64decode(data_b64)
         nonce, ct = raw[:12], raw[12:]
         return cipher.decrypt(nonce, ct, None).decode("utf-8")
     except Exception:
-        return "[ENCRYPTED DATA - UNABLE TO DECRYPT]"
+        return fallback
 
 
 # ---------------------------------------------------------------------------
@@ -90,7 +99,11 @@ pwd_context = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
 ENV = os.getenv("IBVAP_ENV", "development").lower()
 SECRET_KEY = os.getenv("IBVAP_JWT_SECRET", "dev-only-change-me-in-production")
 ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 8
+try:
+    _configured_token_minutes = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", str(60 * 8)))
+except (TypeError, ValueError):
+    _configured_token_minutes = 60 * 8
+ACCESS_TOKEN_EXPIRE_MINUTES = max(5, min(60 * 24 * 7, _configured_token_minutes))
 try:
     _configured_media_grant_ttl = int(os.getenv("IBVAP_MEDIA_GRANT_TTL_SECONDS", "300"))
 except (TypeError, ValueError):
@@ -110,18 +123,36 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login", auto_error=False)
 MAX_FAILED_ATTEMPTS = 5
 LOCKOUT_MINUTES = 10
 
-ROLE_HIERARCHY = {"operator": 1, "supervisor": 2, "admin": 3, "service_account": 1}
+ROLE_HIERARCHY = {"viewer": 1, "operator": 1, "supervisor": 2, "admin": 3, "service_account": 1}
+
+_UNSAFE_PLACEHOLDER_PREFIXES = (
+    "dev-only-",
+    "replace-with-",
+    "ibvap-tactical-c2-shared-key",
+    "ibvap-secure-backup-signing-key",
+    "change-me",
+)
+
+
+def _is_unsafe_secret(val: Optional[str], min_len: int = 24) -> bool:
+    cleaned = (val or "").strip()
+    if len(cleaned) < min_len:
+        return True
+    lower = cleaned.lower()
+    return any(lower.startswith(prefix) or prefix in lower for prefix in _UNSAFE_PLACEHOLDER_PREFIXES)
 
 
 def validate_production_config():
     """FR-6.1 / V4-06: Production startup fails if critical secrets or configs are unsafe."""
     if ENV == "production":
-        if not SECRET_KEY or SECRET_KEY == "dev-only-change-me-in-production" or len(SECRET_KEY) < 24:
-            raise RuntimeError("CRITICAL SECURITY ERROR: IBVAP_JWT_SECRET must be set to a strong secret in production (minimum 24 chars).")
-        if not os.getenv("IBVAP_AES_KEY_B64"):
-            raise RuntimeError("CRITICAL SECURITY ERROR: IBVAP_AES_KEY_B64 must be explicitly configured in production environment.")
-        if os.getenv("IBVAP_C2_SECRET", "ibvap-tactical-c2-shared-key") == "ibvap-tactical-c2-shared-key":
+        if _is_unsafe_secret(SECRET_KEY, min_len=24):
+            raise RuntimeError("CRITICAL SECURITY ERROR: IBVAP_JWT_SECRET must be set to a strong unique secret in production (minimum 24 chars).")
+        if _is_unsafe_secret(os.getenv("IBVAP_AES_KEY_B64"), min_len=32):
+            raise RuntimeError("CRITICAL SECURITY ERROR: IBVAP_AES_KEY_B64 must be explicitly configured with a real 32-byte key in production.")
+        if _is_unsafe_secret(os.getenv("IBVAP_C2_SECRET"), min_len=16):
             raise RuntimeError("CRITICAL SECURITY ERROR: IBVAP_C2_SECRET must be set to a unique production shared key.")
+        if _is_unsafe_secret(os.getenv("IBVAP_BACKUP_SECRET"), min_len=16):
+            raise RuntimeError("CRITICAL SECURITY ERROR: IBVAP_BACKUP_SECRET must be set to a unique production backup signing key.")
 
 
 def hash_password(password: str) -> str:
@@ -159,7 +190,7 @@ def create_access_token(username: str, role: str, site_ids: Optional[List[str]] 
     return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
 
 
-def validate_token(token: Optional[str]) -> Dict[str, Any]:
+def validate_token(token: Optional[str], *, allow_purpose: bool = False) -> Dict[str, Any]:
     """Validates JWT token and returns payload dict. Raises HTTPException 401 on failure."""
     if not token:
         raise HTTPException(
@@ -174,6 +205,12 @@ def validate_token(token: Optional[str]) -> Dict[str, Any]:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid token claims: subject missing",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        if not allow_purpose and payload.get("purpose"):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Scoped browser grant tokens cannot be used as API bearer credentials",
                 headers={"WWW-Authenticate": "Bearer"},
             )
         return payload
@@ -211,7 +248,7 @@ def validate_browser_grant(
     resource_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Validate a short-lived browser grant and its intended resource."""
-    payload = validate_token(token)
+    payload = validate_token(token, allow_purpose=True)
     if payload.get("purpose") != purpose:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -252,11 +289,15 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
 
 def require_role(*allowed_roles: str, allow_guest_operator: bool = False):
     """Dependency factory for RBAC (FR-1 / FR-6). Roles are hierarchical."""
-    min_level = min(ROLE_HIERARCHY.get(r, 1) for r in allowed_roles)
+    min_level = min(ROLE_HIERARCHY.get(r, 99) for r in allowed_roles)
 
     def checker(token: Optional[str] = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> Dict[str, Any]:
         if not token:
-            if allow_guest_operator and ALLOW_GUEST_OPERATOR:
+            if (
+                allow_guest_operator
+                and ALLOW_GUEST_OPERATOR
+                and min_level <= ROLE_HIERARCHY["operator"]
+            ):
                 return {"sub": "guest_operator", "role": "operator", "site_ids": ["*"]}
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,

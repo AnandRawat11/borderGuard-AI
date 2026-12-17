@@ -131,14 +131,15 @@ class TestFullPrdV1E2ESuite(unittest.TestCase):
         """Verify discrete single-frame capture and single-frame stepping."""
         operator_payload = self.get_token_payload("operator")
 
-        # 1. Fetch instantaneous single frame
-        response = get_camera_single_frame("CAM-01", token=None, db=self.db)
+        # 1. Fetch instantaneous single frame using an explicit scoped media grant
+        media_grant = security.create_browser_grant(operator_payload, "camera_stream", "CAM-01")
+        response = get_camera_single_frame("CAM-01", token=None, grant=media_grant, db=self.db)
         self.assertEqual(response.media_type, "image/jpeg")
         self.assertEqual(response.headers["X-Camera-ID"], "CAM-01")
         self.assertGreater(len(response.body), 100)
 
         # 2. Advance by exactly 1 frame
-        step_out = step_camera_frame("CAM-01", user_payload=operator_payload)
+        step_out = step_camera_frame("CAM-01", db=self.db, user_payload=operator_payload)
         self.assertEqual(step_out.cam_id, "CAM-01")
         self.assertGreaterEqual(step_out.frame_index, 1)
 

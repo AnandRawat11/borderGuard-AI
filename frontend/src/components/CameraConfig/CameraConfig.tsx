@@ -10,6 +10,7 @@ import { SpatialOverlay } from '../Spatial/MotionPrimitives';
 export const CameraConfig: React.FC = () => {
   const {
     cams,
+    activeCamId,
     toggleCamOnline,
     currentUser,
     showNotice,
@@ -20,9 +21,12 @@ export const CameraConfig: React.FC = () => {
     fenceRules,
     createFenceRule,
     toggleFenceRule,
-    deleteFenceRule
+    deleteFenceRule,
+    getCameraPreviewUrl
   } = useApp();
   const [confirmTarget, setConfirmTarget] = useState<string | null>(null);
+  const [confirmDeleteCam, setConfirmDeleteCam] = useState<{ id: string; name: string } | null>(null);
+  const [confirmDeleteRule, setConfirmDeleteRule] = useState<{ id: string; name: string } | null>(null);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [newCamName, setNewCamName] = useState('');
   const [newRtspUrl, setNewRtspUrl] = useState('');
@@ -49,9 +53,25 @@ export const CameraConfig: React.FC = () => {
   const [ruleSeverity, setRuleSeverity] = useState<FenceRule['severity']>('high');
   const [ruleCooldown, setRuleCooldown] = useState<number>(30);
   const [isSavingRule, setIsSavingRule] = useState(false);
+  const [rulePreviewUrl, setRulePreviewUrl] = useState<string | null>(null);
 
-  const isAdmin = currentUser?.role === 'admin';
-  const isSupervisorOrAdmin = currentUser?.role === 'supervisor' || currentUser?.role === 'admin';
+  const isAdmin = Boolean(currentUser?.accessToken) && currentUser?.role === 'admin';
+  const isSupervisorOrAdmin = Boolean(currentUser?.accessToken) && (currentUser?.role === 'supervisor' || currentUser?.role === 'admin');
+  const activeSiteId = currentUser?.siteIds?.find(s => s !== '*') || 'site-alpha';
+
+  useEffect(() => {
+    if (!isRuleModalOpen || !ruleCamId) {
+      setRulePreviewUrl(null);
+      return;
+    }
+    const updatePreview = () => {
+      const snap = getCameraPreviewUrl(ruleCamId);
+      if (snap) setRulePreviewUrl(snap);
+    };
+    updatePreview();
+    const timer = window.setInterval(updatePreview, 650);
+    return () => window.clearInterval(timer);
+  }, [isRuleModalOpen, ruleCamId, getCameraPreviewUrl]);
 
   useEffect(() => {
     if (!isAddModalOpen && !isRuleModalOpen) return;
@@ -124,6 +144,7 @@ export const CameraConfig: React.FC = () => {
     try {
       await addCamera({
         name,
+        siteId: activeSiteId,
         rtspUrl: newRtspUrl.trim(),
         location: newLocation.trim() || 'Perimeter Sector — RTSP Ingest',
         priority: newPriority,
@@ -142,10 +163,8 @@ export const CameraConfig: React.FC = () => {
     }
   };
 
-  const handleDeleteCamera = async (camId: string, name: string) => {
-    if (window.confirm(`Are you sure you want to remove ${name}?`)) {
-      await removeCamera(camId);
-    }
+  const handleDeleteCamera = (camId: string, name: string) => {
+    setConfirmDeleteCam({ id: camId, name });
   };
 
   const openCreateRuleModal = () => {
@@ -153,7 +172,7 @@ export const CameraConfig: React.FC = () => {
       showNotice('error', 'Supervisor or Admin role required to configure virtual fence rules.');
       return;
     }
-    setRuleCamId(cams[0]?.id || 'cam-1');
+    setRuleCamId(activeCamId || cams[0]?.id || 'cam-1');
     setRuleName('');
     setRuleType('tripwire');
     setRuleDirection('bidirectional');
@@ -215,6 +234,7 @@ export const CameraConfig: React.FC = () => {
     try {
       await createFenceRule({
         cameraId: selectedCam,
+        siteId: activeSiteId,
         name: ruleName.trim(),
         ruleType,
         direction: ruleDirection,
@@ -223,8 +243,10 @@ export const CameraConfig: React.FC = () => {
         severity: ruleSeverity,
         enabled: true,
         cooldownSeconds: Math.max(5, Math.min(600, Number(ruleCooldown) || 30))
-      });
+      } as Partial<FenceRule>);
       setIsRuleModalOpen(false);
+    } catch {
+      // Notice handled in createFenceRule
     } finally {
       setIsSavingRule(false);
     }
@@ -235,17 +257,19 @@ export const CameraConfig: React.FC = () => {
       showNotice('error', 'Supervisor or Admin role required to modify virtual fence rules.');
       return;
     }
-    await toggleFenceRule(ruleId);
+    try {
+      await toggleFenceRule(ruleId);
+    } catch {
+      // Notice handled in toggleFenceRule
+    }
   };
 
-  const handleDeleteRule = async (ruleId: string, name: string) => {
+  const handleDeleteRule = (ruleId: string, name: string) => {
     if (!isSupervisorOrAdmin) {
       showNotice('error', 'Supervisor or Admin role required to delete virtual fence rules.');
       return;
     }
-    if (window.confirm(`Delete virtual fence rule "${name}"?`)) {
-      await deleteFenceRule(ruleId);
-    }
+    setConfirmDeleteRule({ id: ruleId, name });
   };
 
   const targetCam = cams.find(c => c.id === confirmTarget);
@@ -525,16 +549,57 @@ export const CameraConfig: React.FC = () => {
         onCancel={() => setConfirmTarget(null)}
       />
 
+      <ConfirmModal
+        isOpen={Boolean(confirmDeleteCam)}
+        title="Remove Sector Camera?"
+        message={`Are you sure you want to permanently remove ${confirmDeleteCam?.name || 'this camera'}? Historical alerts will be retained in the audit log as archived-camera records.`}
+        confirmLabel="Remove Camera"
+        cancelLabel="Cancel"
+        isDestructive={true}
+        onConfirm={async () => {
+          if (!confirmDeleteCam) return;
+          const targetId = confirmDeleteCam.id;
+          setConfirmDeleteCam(null);
+          try {
+            await removeCamera(targetId);
+          } catch {
+            // Notice handled in removeCamera
+          }
+        }}
+        onCancel={() => setConfirmDeleteCam(null)}
+      />
+
+      <ConfirmModal
+        isOpen={Boolean(confirmDeleteRule)}
+        title="Delete Virtual Fence Rule?"
+        message={`Delete virtual fence rule "${confirmDeleteRule?.name || ''}"? Real-time detections will no longer evaluate this perimeter rule.`}
+        confirmLabel="Delete Rule"
+        cancelLabel="Cancel"
+        isDestructive={true}
+        onConfirm={async () => {
+          if (!confirmDeleteRule) return;
+          const targetId = confirmDeleteRule.id;
+          setConfirmDeleteRule(null);
+          try {
+            await deleteFenceRule(targetId);
+          } catch {
+            // Notice handled in deleteFenceRule
+          }
+        }}
+        onCancel={() => setConfirmDeleteRule(null)}
+      />
+
       {isAddModalOpen && (
         <div
           role="dialog"
           aria-modal="true"
+          aria-labelledby="add-cam-modal-title"
           onClick={e => e.target === e.currentTarget && setIsAddModalOpen(false)}
           className="fixed inset-0 z-[200] bg-slate-950/30 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
         >
           <SpatialOverlay className="ui-dialog spatial-glass-overlay max-w-[480px] w-full my-auto max-h-[90vh] overflow-y-auto p-5 sm:p-6 space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-border-subtle">
-              <h3 className="text-base font-bold font-display text-txt-primary">Register Edge RTSP Camera Node</h3>
+              <h3 id="add-cam-modal-title" className="text-base font-bold font-display text-txt-primary">Register Edge RTSP Camera Node</h3>
               <button
                 onClick={() => setIsAddModalOpen(false)}
                 aria-label="Close add camera dialog"
@@ -642,11 +707,12 @@ export const CameraConfig: React.FC = () => {
           onClick={e => e.target === e.currentTarget && setIsRuleModalOpen(false)}
           className="fixed inset-0 z-[200] bg-slate-950/30 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
         >
-          <SpatialOverlay className="ui-dialog spatial-glass-overlay max-w-[500px] w-full my-auto max-h-[90vh] overflow-y-auto p-5 sm:p-6 space-y-4">
+          <SpatialOverlay className="ui-dialog spatial-glass-overlay max-w-[500px] w-full my-auto max-h-[90vh] overflow-y-auto p-5 sm:p-6 space-y-4" role="dialog" aria-label="Configure Virtual Fence Rule">
             <div className="flex items-center justify-between pb-3 border-b border-border-subtle">
-              <h3 className="text-base font-bold font-display text-txt-primary">Configure Virtual Fence Rule</h3>
+              <h3 id="fence-rule-modal-title" className="text-base font-bold font-display text-txt-primary">Configure Virtual Fence Rule</h3>
               <button
                 onClick={() => setIsRuleModalOpen(false)}
+                aria-label="Close virtual fence dialog"
                 className="w-7 h-7 rounded-lg flex items-center justify-center text-txt-muted hover:text-txt-primary hover:bg-surface/80"
               >
                 <i className="ti ti-x" aria-hidden="true" />
@@ -771,7 +837,7 @@ export const CameraConfig: React.FC = () => {
                           onClick={() => handleToggleRuleClass(cls)}
                           className={`px-2 py-1 rounded-md text-[10px] font-bold border transition-colors cursor-pointer ${
                             active
-                              ? 'bg-primary text-white border-primary'
+                              ? 'bg-primary text-primary-text border-primary'
                               : 'bg-surface/75 text-txt-muted border-border-default'
                           }`}
                         >
@@ -798,36 +864,45 @@ export const CameraConfig: React.FC = () => {
                     Reset Preset
                   </button>
                 </div>
-                <svg
-                  viewBox="0 0 100 100"
-                  preserveAspectRatio="none"
-                  onClick={handleRuleCanvasClick}
-                  className="w-full h-32 rounded-[10px] border border-border-default bg-slate-950/85 cursor-crosshair select-none"
-                >
-                  <line x1="0" y1="50" x2="100" y2="50" stroke="rgba(148,163,184,0.18)" strokeWidth="0.5" strokeDasharray="2 2" />
-                  <line x1="50" y1="0" x2="50" y2="100" stroke="rgba(148,163,184,0.18)" strokeWidth="0.5" strokeDasharray="2 2" />
-                  {ruleType === 'tripwire' && ruleCoords.length >= 2 && (
-                    <line
-                      x1={ruleCoords[0][0]}
-                      y1={ruleCoords[0][1]}
-                      x2={ruleCoords[1][0]}
-                      y2={ruleCoords[1][1]}
-                      stroke="#f43f5e"
-                      strokeWidth="1.8"
+                <div className="relative w-full aspect-video rounded-[10px] border border-border-default bg-slate-950/85 overflow-hidden select-none">
+                  {rulePreviewUrl && (
+                    <img
+                      src={rulePreviewUrl}
+                      alt="Camera Calibration Preview"
+                      className="absolute inset-0 w-full h-full object-fill pointer-events-none opacity-85"
                     />
                   )}
-                  {ruleType !== 'tripwire' && ruleCoords.length >= 3 && (
-                    <polygon
-                      points={ruleCoords.map(pt => `${pt[0]},${pt[1]}`).join(' ')}
-                      fill="rgba(245,158,11,0.2)"
-                      stroke="#f59e0b"
-                      strokeWidth="1.2"
-                    />
-                  )}
-                  {ruleCoords.map((pt, i) => (
-                    <circle key={i} cx={pt[0]} cy={pt[1]} r="2" fill="#38bdf8" />
-                  ))}
-                </svg>
+                  <svg
+                    viewBox="0 0 100 100"
+                    preserveAspectRatio="none"
+                    onClick={handleRuleCanvasClick}
+                    className="relative z-10 w-full h-full cursor-crosshair select-none"
+                  >
+                    <line x1="0" y1="50" x2="100" y2="50" stroke="rgba(148,163,184,0.22)" strokeWidth="0.5" strokeDasharray="2 2" />
+                    <line x1="50" y1="0" x2="50" y2="100" stroke="rgba(148,163,184,0.22)" strokeWidth="0.5" strokeDasharray="2 2" />
+                    {ruleType === 'tripwire' && ruleCoords.length >= 2 && (
+                      <line
+                        x1={ruleCoords[0][0]}
+                        y1={ruleCoords[0][1]}
+                        x2={ruleCoords[1][0]}
+                        y2={ruleCoords[1][1]}
+                        stroke="#f43f5e"
+                        strokeWidth="1.8"
+                      />
+                    )}
+                    {ruleType !== 'tripwire' && ruleCoords.length >= 3 && (
+                      <polygon
+                        points={ruleCoords.map(pt => `${pt[0]},${pt[1]}`).join(' ')}
+                        fill="rgba(245,158,11,0.2)"
+                        stroke="#f59e0b"
+                        strokeWidth="1.2"
+                      />
+                    )}
+                    {ruleCoords.map((pt, i) => (
+                      <circle key={i} cx={pt[0]} cy={pt[1]} r="2" fill="#38bdf8" />
+                    ))}
+                  </svg>
+                </div>
                 <div className="text-[10px] font-mono text-txt-muted mt-1 truncate">
                   Coords (%): {JSON.stringify(ruleCoords)}
                 </div>

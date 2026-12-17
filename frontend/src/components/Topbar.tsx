@@ -136,15 +136,16 @@ export const Topbar: React.FC = () => {
   };
 
   return (
-    <header className="h-[56px] shrink-0 topbar spatial-glass-nav text-txt-primary flex items-center px-3 sm:px-4 lg:px-6 gap-2 sm:gap-3 select-none z-30 relative border-b border-border-default">
+    <header className="h-[56px] shrink-0 topbar spatial-glass-nav text-txt-primary flex items-center px-2.5 sm:px-4 lg:px-6 gap-1.5 sm:gap-3 select-none z-50 relative border-b border-border-default">
       {/* Mobile Drawer Button & Brand */}
-      <div className="flex flex-1 md:hidden items-center gap-1.5 min-w-0">
+      <div className="flex flex-1 md:hidden items-center gap-1 min-w-0">
         <button
+          type="button"
           onClick={toggleMobileMenu}
           className="p-1.5 rounded-[9px] text-txt-secondary hover:text-primary hover:bg-primary-surface/70 transition-colors cursor-pointer shrink-0"
           aria-label="Open mobile navigation"
         >
-          <i className="ti ti-menu-2 text-xl" />
+          <i className="ti ti-menu-2 text-lg sm:text-xl" />
         </button>
         <a
           href="/"
@@ -185,16 +186,17 @@ export const Topbar: React.FC = () => {
       {/* Center Spacer */}
       <div className="hidden md:block flex-1" />
 
-      {/* Right Controls (Uniform 32px height grouped with subtle dividers) */}
-      <div className="flex items-center gap-1.5 shrink-0">
+      {/* Right Controls (Uniform height grouped cleanly for mobile 360px+) */}
+      <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
         {/* Live Clock */}
         <HeaderClock />
 
         {/* Armed / Standby Toggle */}
         <button
+          type="button"
           onClick={toggleArmed}
           aria-label={armed ? "Disarm system" : "Arm system"}
-          className={`h-8 flex items-center gap-1.5 px-2.5 sm:px-3 rounded-[9px] text-[11px] sm:text-xs font-bold transition-all border shrink-0 cursor-pointer ${armed
+          className={`h-7 sm:h-8 flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 rounded-[9px] text-[10.5px] sm:text-xs font-bold transition-all border shrink-0 cursor-pointer ${armed
             ? 'bg-status-success-surface/90 text-status-success border-status-success-border'
             : 'bg-status-warning-surface/90 text-status-warning border-status-warning-border'
             }`}
@@ -219,8 +221,9 @@ export const Topbar: React.FC = () => {
 
         {/* Sound Toggle */}
         <button
+          type="button"
           onClick={toggleSound}
-          className={`w-8 h-8 rounded-[9px] flex items-center justify-center hover:bg-primary-surface/70 transition-colors cursor-pointer ${soundEnabled ? 'text-primary' : 'text-txt-muted'
+          className={`w-7 h-7 sm:w-8 sm:h-8 rounded-[9px] flex items-center justify-center hover:bg-primary-surface/70 transition-colors cursor-pointer ${soundEnabled ? 'text-primary' : 'text-txt-muted'
             }`}
           title={soundEnabled ? 'Sound Enabled' : 'Sound Muted'}
           aria-label="Toggle Sound Alerts"
@@ -231,9 +234,10 @@ export const Topbar: React.FC = () => {
         {/* Voice Warning Assistant Popover */}
         <div ref={voiceRef} className="relative">
           <button
+            type="button"
             id="topbar-voice-btn"
             onClick={() => setVoiceOpen(prev => !prev)}
-            className={`relative w-8 h-8 rounded-[9px] flex items-center justify-center hover:bg-primary-surface/70 transition-colors cursor-pointer ${
+            className={`relative w-7 h-7 sm:w-8 sm:h-8 rounded-[9px] flex items-center justify-center hover:bg-primary-surface/70 transition-colors cursor-pointer ${
               voiceSupported && voiceEnabled && soundEnabled ? 'text-primary' : 'text-txt-muted'
             }`}
             title={voiceEnabled ? `Voice Warnings On (${voiceLanguage.toUpperCase()})` : 'Voice Warnings Paused'}
@@ -354,8 +358,9 @@ export const Topbar: React.FC = () => {
         {/* Notifications Popover */}
         <div ref={notifRef} className="relative">
           <button
+            type="button"
             onClick={() => setNotificationsOpen(prev => !prev)}
-            className="relative w-8 h-8 rounded-[9px] flex items-center justify-center hover:bg-primary-surface/70 text-txt-secondary hover:text-primary transition-colors cursor-pointer"
+            className="relative w-7 h-7 sm:w-8 sm:h-8 rounded-[9px] flex items-center justify-center hover:bg-primary-surface/70 text-txt-secondary hover:text-primary transition-colors cursor-pointer"
             aria-label={`Notifications: ${unreviewedAlerts.length} unread`}
             aria-expanded={notificationsOpen}
           >
@@ -366,7 +371,7 @@ export const Topbar: React.FC = () => {
           </button>
 
           {notificationsOpen && (
-            <SpatialOverlay className="ui-popover spatial-glass-overlay absolute right-0 top-full mt-2 w-80 max-w-[calc(100vw-6.5rem)] py-2 z-50 text-xs text-txt-primary">
+            <SpatialOverlay className="ui-popover spatial-glass-overlay fixed sm:absolute left-3 right-3 sm:left-auto sm:right-0 top-[64px] sm:top-full sm:mt-2 sm:w-80 py-2 z-50 text-xs text-txt-primary">
               <div className="flex items-center justify-between px-4 py-2 border-b border-border-subtle">
                 <span className="font-bold text-txt-primary">Threat Notifications</span>
                 <span className="text-[10px] text-txt-muted font-mono">{unreviewedAlerts.length} Unresolved</span>
@@ -421,8 +426,9 @@ export const Topbar: React.FC = () => {
 
         {/* Theme Toggle Button */}
         <button
+          type="button"
           onClick={toggleTheme}
-          className="w-8 h-8 rounded-[9px] flex items-center justify-center hover:bg-primary-surface/70 text-txt-secondary hover:text-primary transition-colors cursor-pointer"
+          className="w-7 h-7 sm:w-8 sm:h-8 rounded-[9px] flex items-center justify-center hover:bg-primary-surface/70 text-txt-secondary hover:text-primary transition-colors cursor-pointer"
           title={theme === 'light' ? 'Switch to Dark Mode (Charcoal)' : 'Switch to Light Mode'}
           aria-label={theme === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode'}
         >

@@ -9,7 +9,7 @@ from typing import List, Dict, Any, Optional
 from datetime import datetime, timedelta
 from sqlalchemy.orm import Session
 
-from . import models
+from . import models, security
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +60,8 @@ def generate_tactical_recommendation(
     alert_type = (alert.type or "intrusion").lower()
     sev = (alert.sev or "high").lower()
 
-    if "weapon" in alert_type or sev == "critical" or (sev == "high" and "weapon" in (alert.detail_enc or "")):
+    detail_text = (security.decrypt_field(alert.detail_enc) or "").lower() if alert.detail_enc else ""
+    if "weapon" in alert_type or sev == "critical" or (sev == "high" and "weapon" in detail_text):
         action_summary = f"CRITICAL THREAT: Armed target detected in {cover} sector (Elevation: {elevation}m). Immediate tactical lockdown and QRT intercept."
         tactical_actions.append(f"1. Mobilize Quick Reaction Team (QRT Alpha) via lateral patrol track ({road_dist}m east).")
         tactical_actions.append(f"2. Engage defensive posture and illuminate target coordinate via long-range thermal PTZ.")

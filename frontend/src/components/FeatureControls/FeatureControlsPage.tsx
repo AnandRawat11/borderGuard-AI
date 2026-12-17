@@ -9,7 +9,7 @@ const DEFAULT_SITE_ID = 'site-alpha';
 export const FeatureControlsPage: React.FC = () => {
   const { currentUser, showNotice } = useApp();
   const siteId = currentUser?.siteIds?.find(id => id !== '*') || DEFAULT_SITE_ID;
-  const canManage = currentUser?.role === 'admin';
+  const canManage = Boolean(currentUser?.accessToken) && currentUser?.role === 'admin';
 
   const [flags, setFlags] = useState<FeatureFlag[]>([]);
   const [loading, setLoading] = useState(true);
@@ -31,11 +31,19 @@ export const FeatureControlsPage: React.FC = () => {
   };
 
   useEffect(() => {
-    if (!currentUser?.accessToken && !currentUser?.role) {
+    if (!currentUser?.accessToken) {
+      setFlags([]);
       setLoading(false);
       return;
     }
-    void loadFlags();
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    api.getFeatureFlags(siteId, currentUser.accessToken)
+      .then(data => { if (!cancelled) setFlags(data); })
+      .catch((err: any) => { if (!cancelled) setError(err?.message || 'Feature controls could not be loaded.'); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
   }, [siteId, currentUser?.accessToken]);
 
   const toggleFlag = async (flag: FeatureFlag) => {
@@ -73,7 +81,7 @@ export const FeatureControlsPage: React.FC = () => {
         </span>
       </PageHeader>
 
-      {!currentUser?.accessToken && !currentUser?.role && (
+      {!currentUser?.accessToken && (
         <div className="spatial-operational rounded-[10px] border-status-warning-border bg-status-warning-surface/90 px-4 py-3 text-sm font-semibold text-status-warning flex items-center gap-2">
           <i className="ti ti-lock text-base shrink-0" aria-hidden="true" />
           <span>Authorized sign-in required.</span>

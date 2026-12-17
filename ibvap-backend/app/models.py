@@ -81,7 +81,7 @@ class Alert(Base):
     site_id = Column(String, ForeignKey("sites.id"), default="site-alpha", nullable=False)
     type = Column(String, nullable=False)             # intrusion|watchlist|anpr|loiter|night|weapon
     sev = Column(String, nullable=False)               # high|med|low
-    cam_id = Column(String, ForeignKey("cameras.id"))
+    cam_id = Column(String, ForeignKey("cameras.id", ondelete="SET NULL"), nullable=True)
     cam_name = Column(String)
     location = Column(String)
     confidence = Column(Integer)
@@ -234,7 +234,7 @@ class EvidenceAsset(Base):
     id = Column(String, primary_key=True)            # 'evd-0001-snap'
     site_id = Column(String, ForeignKey("sites.id"), default="site-alpha", nullable=False)
     alert_id = Column(String, ForeignKey("alerts.id"), nullable=False)
-    camera_id = Column(String, ForeignKey("cameras.id"), nullable=False)
+    camera_id = Column(String, ForeignKey("cameras.id", ondelete="SET NULL"), nullable=True)
     asset_type = Column(String, default="snapshot")  # snapshot | clip
     content_hash = Column(String, nullable=False)    # SHA-256 of unencrypted payload
     encrypted_data = Column(Text, nullable=False)    # AES-256-GCM ciphertext
@@ -425,7 +425,7 @@ class AuditLog(Base):
     __tablename__ = "audit_log"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    site_id = Column(String, ForeignKey("sites.id"), default="site-alpha", nullable=False)
+    site_id = Column(String, ForeignKey("sites.id"), default="site-alpha", nullable=True)
     username = Column(String, nullable=False)
     action = Column(String, nullable=False)   # 'login', 'export_csv', 'toggle_camera', 'mark_reviewed', ...
     detail = Column(String, nullable=True)

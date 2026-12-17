@@ -24,6 +24,24 @@ const API_BASE = resolveApiBase();
 // namespace by default.
 const WATCHLIST_API_PATH = (import.meta as any).env?.VITE_WATCHLIST_API_PATH || '/api/sites';
 
+export function formatErrorDetail(errData: any, fallback: string): string {
+  const detail = errData?.detail ?? errData?.message ?? errData?.error;
+  if (typeof detail === 'string' && detail.trim()) return detail.trim();
+  if (Array.isArray(detail) && detail.length > 0) {
+    return detail
+      .map((item: any) => {
+        if (typeof item === 'string') return item;
+        const field = Array.isArray(item?.loc) ? item.loc.filter((p: any) => p !== 'body').join('.') : '';
+        return `${field ? `${field}: ` : ''}${item?.msg || JSON.stringify(item)}`;
+      })
+      .join('; ');
+  }
+  if (detail && typeof detail === 'object') {
+    return detail.error || detail.message || detail.msg || JSON.stringify(detail);
+  }
+  return fallback;
+}
+
 export interface LedgerVerifyResponse {
   intact: boolean;
   checkedRecords: number;
@@ -521,10 +539,7 @@ export const api = {
     });
     if (!res.ok) {
       const errData = await res.json().catch(() => null);
-      const detail = typeof errData?.detail === 'string'
-        ? errData.detail
-        : errData?.detail?.error || errData?.message || 'Failed to register RTSP camera';
-      throw new Error(detail);
+      throw new Error(formatErrorDetail(errData, 'Failed to register RTSP camera'));
     }
     const c = await res.json();
     return {
@@ -566,10 +581,7 @@ export const api = {
     });
     const data = await res.json().catch(() => null);
     if (!res.ok) {
-      const detail = typeof data?.detail === 'string'
-        ? data.detail
-        : data?.detail?.error || data?.detail?.message || data?.message || `Probe failed (HTTP ${res.status})`;
-      throw new Error(detail);
+      throw new Error(formatErrorDetail(data, `Probe failed (HTTP ${res.status})`));
     }
     return {
       status: String(data?.status || 'passed'),
@@ -689,10 +701,7 @@ export const api = {
     });
     if (!res.ok) {
       const errData = await res.json().catch(() => null);
-      const detail = typeof errData?.detail === 'string'
-        ? errData.detail
-        : errData?.detail?.error || errData?.message || `Failed to save alert (${res.status})`;
-      throw new Error(detail);
+      throw new Error(formatErrorDetail(errData, `Failed to save alert (${res.status})`));
     }
     const saved = await res.json();
     return {
@@ -831,19 +840,42 @@ export const api = {
     return res.json();
   },
 
-  async getEvidence(alertId: string, token?: string): Promise<{ alertId: string; hasSnapshot: boolean; snapshot?: string }> {
+  async getEvidence(alertId: string, token?: string): Promise<{
+    alertId: string;
+    siteId?: string;
+    cameraId?: string | null;
+    capturedAt?: string;
+    contentHash?: string | null;
+    hasSnapshot: boolean;
+    snapshot?: string;
+  }> {
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
-    const res = await fetch(`${API_BASE}/alerts/${alertId}/evidence`, { headers });
-    if (!res.ok) throw new Error('Failed to fetch alert evidence');
-    return res.json();
+    const res = await fetch(`${API_BASE}/alerts/${encodeURIComponent(alertId)}/evidence`, { headers });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => null);
+      throw new Error(formatErrorDetail(errData, 'Failed to fetch alert evidence'));
+    }
+    const data = await res.json();
+    return {
+      alertId: String(data?.alertId ?? data?.alert_id ?? alertId),
+      siteId: data?.siteId ?? data?.site_id,
+      cameraId: data?.cameraId ?? data?.camera_id ?? null,
+      capturedAt: data?.capturedAt ?? data?.captured_at,
+      contentHash: data?.contentHash ?? data?.content_hash ?? null,
+      hasSnapshot: Boolean(data?.hasSnapshot ?? data?.has_snapshot ?? Boolean(data?.snapshot)),
+      snapshot: data?.snapshot ?? undefined,
+    };
   },
 
   async downloadAlertsCsv(token?: string): Promise<void> {
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
     const res = await fetch(`${API_BASE}/alerts/export.csv`, { headers });
-    if (!res.ok) throw new Error('CSV Export requires Supervisor role');
+    if (!res.ok) {
+      const errData = await res.json().catch(() => null);
+      throw new Error(formatErrorDetail(errData, 'CSV Export requires Supervisor role'));
+    }
     const blob = await res.blob();
     const url = window.URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -852,6 +884,7 @@ export const api = {
     document.body.appendChild(a);
     a.click();
     a.remove();
+    window.setTimeout(() => window.URL.revokeObjectURL(url), 1000);
   },
 
   normalizeFenceRule(data: any): FenceRule {
@@ -892,8 +925,8 @@ export const api = {
       body: JSON.stringify(rule)
     });
     if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: 'Failed to create fence rule (requires Supervisor)' }));
-      throw new Error(err.detail || err.message || 'Failed to create fence rule (requires Supervisor)');
+      const err = await res.json().catch(() => null);
+      throw new Error(formatErrorDetail(err, 'Failed to create fence rule (requires Supervisor)'));
     }
     return this.normalizeFenceRule(await res.json());
   },
@@ -906,8 +939,8 @@ export const api = {
       headers
     });
     if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: 'Failed to update fence rule (requires Supervisor)' }));
-      throw new Error(err.detail || err.message || 'Failed to update fence rule (requires Supervisor)');
+      const err = await res.json().catch(() => null);
+      throw new Error(formatErrorDetail(err, 'Failed to update fence rule (requires Supervisor)'));
     }
     return this.normalizeFenceRule(await res.json());
   },
@@ -967,9 +1000,7 @@ export const api = {
 
     const formData = new FormData();
     formData.append('file', payload.photo);
-    formData.append('photo', payload.photo);
     formData.append('name', payload.name);
-    formData.append('label', payload.name);
     if (payload.description?.trim()) formData.append('description', payload.description.trim());
 
     const res = await fetch(`${API_BASE}${WATCHLIST_API_PATH}/${encodeURIComponent(siteId)}/watchlist`, {
@@ -978,20 +1009,8 @@ export const api = {
       body: formData,
     });
     if (!res.ok) {
-      const error = await res.json().catch(() => ({ detail: 'Failed to add watchlist entry' }));
-      let msg = error.detail || error.message || 'Failed to add watchlist entry';
-      if (Array.isArray(msg)) {
-        msg = msg
-          .map((m: any) => {
-            if (typeof m === 'string') return m;
-            const field = Array.isArray(m?.loc) ? m.loc.filter((p: any) => p !== 'body').join('.') : '';
-            return `${field ? field + ': ' : ''}${m?.msg || JSON.stringify(m)}`;
-          })
-          .join('; ');
-      } else if (typeof msg === 'object') {
-        msg = msg.msg || JSON.stringify(msg);
-      }
-      throw new Error(msg);
+      const error = await res.json().catch(() => null);
+      throw new Error(formatErrorDetail(error, 'Failed to add watchlist entry'));
     }
     const data = await res.json();
     const normalized = this.normalizeWatchlistResponse(data);
@@ -1007,10 +1026,52 @@ export const api = {
       body: JSON.stringify({ active: false }),
     });
     if (!res.ok) {
-      const error = await res.json().catch(() => ({ detail: 'Failed to deactivate watchlist entry' }));
-      throw new Error(error.detail || error.message || 'Failed to deactivate watchlist entry');
+      const error = await res.json().catch(() => null);
+      throw new Error(formatErrorDetail(error, 'Failed to deactivate watchlist entry'));
     }
     return this.normalizeWatchlistEntry(await res.json());
+  },
+
+  async getWatchlistStatus(
+    siteId = 'site-alpha',
+    token?: string
+  ): Promise<{ siteId: string; matcherAvailable: boolean; matcherMode: string }> {
+    const headers: Record<string, string> = {};
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    const res = await fetch(`${API_BASE}${WATCHLIST_API_PATH}/${encodeURIComponent(siteId)}/watchlist/status`, { headers });
+    if (!res.ok) return { siteId, matcherAvailable: false, matcherMode: 'reference_only' };
+    return res.json();
+  },
+
+  async matchWatchlistFrame(
+    file: File,
+    siteId = 'site-alpha',
+    token?: string
+  ): Promise<{
+    matcherAvailable: boolean;
+    matcherMode: string;
+    facesDetected: number;
+    matches: Array<{
+      entryId: string;
+      label: string;
+      similarity: number;
+      confidence: number;
+      normalizedBox: [number, number, number, number];
+    }>;
+  }> {
+    const headers: Record<string, string> = {};
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    const formData = new FormData();
+    formData.append('file', file);
+    const res = await fetch(`${API_BASE}${WATCHLIST_API_PATH}/${encodeURIComponent(siteId)}/watchlist/match`, {
+      method: 'POST',
+      headers,
+      body: formData,
+    });
+    if (!res.ok) {
+      throw new Error(`Watchlist match failed (HTTP ${res.status})`);
+    }
+    return res.json();
   },
 
   // Short aliases keep the client vocabulary convenient for callers while the
@@ -1089,7 +1150,14 @@ export const api = {
   getSingleFrameUrl(camId: string, _token?: string): string {
     const params = new URLSearchParams();
     params.set('t', Date.now().toString());
-    return `${API_BASE}/cameras/${camId}/frame?${params.toString()}`;
+    return `${API_BASE}/cameras/${encodeURIComponent(camId)}/frame?${params.toString()}`;
+  },
+
+  getGrantedFrameUrl(camId: string, mediaGrant?: string): string {
+    const params = new URLSearchParams();
+    params.set('t', Date.now().toString());
+    if (mediaGrant) params.set('grant', mediaGrant);
+    return `${API_BASE}/cameras/${encodeURIComponent(camId)}/frame?${params.toString()}`;
   },
 
   async stepFrame(camId: string, token?: string): Promise<{ camId: string; frameIndex: number; hasDetections: boolean; detectionsCount: number }> {
@@ -1129,8 +1197,8 @@ export const api = {
       body
     });
     if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: 'Single frame processing failed' }));
-      throw new Error(err.detail || 'Single frame processing failed');
+      const err = await res.json().catch(() => null);
+      throw new Error(formatErrorDetail(err, 'Single frame processing failed'));
     }
     return res.json();
   },

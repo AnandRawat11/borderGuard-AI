@@ -67,6 +67,27 @@ except ImportError:
         WEAPON_POTENTIAL_THRESHOLD = 0.35
 
 logger = logging.getLogger("ibvap.rules")
+_main_event_loop: Optional[asyncio.AbstractEventLoop] = None
+
+
+def set_main_event_loop(loop: Optional[asyncio.AbstractEventLoop]) -> None:
+    global _main_event_loop
+    _main_event_loop = loop
+
+
+def _dispatch_ws_alert(out: schemas.AlertOut) -> None:
+    payload = out.model_dump(by_alias=True)
+    try:
+        try:
+            running = asyncio.get_running_loop()
+            running.create_task(manager.broadcast_alert(payload))
+            return
+        except RuntimeError:
+            pass
+        if _main_event_loop and _main_event_loop.is_running():
+            asyncio.run_coroutine_threadsafe(manager.broadcast_alert(payload), _main_event_loop)
+    except Exception as exc:
+        logger.debug("WS alert dispatch skipped: %s", exc)
 
 
 def _env_float(name: str, default: float, minimum: float, maximum: float) -> float:
@@ -140,6 +161,8 @@ def reset_cooldown_caches() -> None:
 # C2 dead-letter / retry queue for resilient delivery (FR-5.5)
 c2_retry_queue: List[Dict] = []
 c2_delivery_log: List[Dict] = []
+_c2_lock = RLock()
+_C2_MAX_LOG_ENTRIES = 500
 
 
 def generate_alert_id() -> str:
@@ -393,15 +416,12 @@ def is_in_cooldown(camera_id: str, rule_id: str, track_id: str, cooldown_seconds
         return False
 
 
-_seen_c2_idempotency_keys: Dict[str, float] = {}
+_seen_c2_idempotency_keys: "OrderedDict[str, float]" = OrderedDict()
 
 
 def verify_c2_replay(idempotency_key: str, timestamp_str: str, max_drift_sec: float = 300.0) -> Tuple[bool, str]:
     """FR-7.5 / V5-07: Validates timestamp drift and prevents replay attacks."""
     now = time.time()
-    if idempotency_key in _seen_c2_idempotency_keys:
-        return False, "Duplicate idempotency key rejected (replay protection)"
-
     try:
         ts_dt = datetime.fromisoformat(timestamp_str)
         drift = abs((datetime.utcnow() - ts_dt).total_seconds())
@@ -410,11 +430,16 @@ def verify_c2_replay(idempotency_key: str, timestamp_str: str, max_drift_sec: fl
     except Exception:
         return False, "Invalid timestamp format"
 
-    _seen_c2_idempotency_keys[idempotency_key] = now
-    if len(_seen_c2_idempotency_keys) > 1000:
-        for k in list(_seen_c2_idempotency_keys.keys())[:200]:
-            if (now - _seen_c2_idempotency_keys[k]) > 600:
-                del _seen_c2_idempotency_keys[k]
+    with _c2_lock:
+        if idempotency_key in _seen_c2_idempotency_keys:
+            return False, "Duplicate idempotency key rejected (replay protection)"
+        _seen_c2_idempotency_keys[idempotency_key] = now
+        while len(_seen_c2_idempotency_keys) > 1000:
+            oldest_k, oldest_ts = next(iter(_seen_c2_idempotency_keys.items()))
+            if (now - oldest_ts) > 600 or len(_seen_c2_idempotency_keys) > 1500:
+                _seen_c2_idempotency_keys.popitem(last=False)
+            else:
+                break
     return True, "Valid"
 
 
@@ -458,7 +483,10 @@ def dispatch_to_c2_sync(alert_id: str, payload_dict: Dict, max_retries: int = 2)
             "error": str(err),
             "timestamp": datetime.utcnow().isoformat(),
         }
-        c2_delivery_log.append(rejected)
+        with _c2_lock:
+            c2_delivery_log.append(rejected)
+            if len(c2_delivery_log) > _C2_MAX_LOG_ENTRIES:
+                del c2_delivery_log[:-_C2_MAX_LOG_ENTRIES]
         return rejected
 
     req = urllib.request.Request(
@@ -489,7 +517,10 @@ def dispatch_to_c2_sync(alert_id: str, payload_dict: Dict, max_retries: int = 2)
                     "timestamp": datetime.utcnow().isoformat(),
                     "attempts": attempt
                 }
-                c2_delivery_log.append(record)
+                with _c2_lock:
+                    c2_delivery_log.append(record)
+                    if len(c2_delivery_log) > _C2_MAX_LOG_ENTRIES:
+                        del c2_delivery_log[:-_C2_MAX_LOG_ENTRIES]
                 logger.info(f"[C2 DELIVERY SUCCESS] Alert {alert_id} delivered to C2 (Attempt {attempt}, Status {status_code})")
                 return record
         except Exception as ex:
@@ -505,7 +536,10 @@ def dispatch_to_c2_sync(alert_id: str, payload_dict: Dict, max_retries: int = 2)
                     "next_retry": time.time() + 60.0,
                     "attempts": attempt
                 }
-                c2_retry_queue.append(dead_letter)
+                with _c2_lock:
+                    c2_retry_queue.append(dead_letter)
+                    if len(c2_retry_queue) > _C2_MAX_LOG_ENTRIES:
+                        del c2_retry_queue[:-_C2_MAX_LOG_ENTRIES]
                 logger.error(f"[C2 DEAD-LETTER] Moved alert {alert_id} to dead-letter queue for background retry.")
                 return dead_letter
             time.sleep(0.5)
@@ -785,12 +819,7 @@ def evaluate_track_against_rules_sync(
                 ts=alert.ts,
                 snapshot=snapshot_data_url
             )
-            try:
-                loop = asyncio.get_event_loop()
-                if loop.is_running():
-                    loop.create_task(manager.broadcast_alert(out.model_dump(by_alias=True)))
-            except Exception:
-                pass
+            _dispatch_ws_alert(out)
 
             logger.info(f"[DETECTOR RULE] Emitted real alert {alert.id} ({alert.type}) on {camera.id}")
             return alert
@@ -877,12 +906,7 @@ def create_tamper_alert_sync(
         ts=alert.ts,
         snapshot=snapshot_data_url
     )
-    try:
-        loop = asyncio.get_event_loop()
-        if loop.is_running():
-            loop.create_task(manager.broadcast_alert(out.model_dump(by_alias=True)))
-    except Exception:
-        pass
+    _dispatch_ws_alert(out)
 
     logger.warning(f"[TAMPER ALERT] Emitted physical tamper alert {alert.id} for {camera.id}: {detail}")
     return alert
@@ -1028,19 +1052,23 @@ def evaluate_weapon_threat_sync(
     """
     class_name = detection.get("class_name", "").lower()
     confidence = float(detection.get("confidence", 0.0))
-    box = detection.get("box", [0.0, 0.0, 0.0, 0.0])
+    box = list(detection.get("box", [0.0, 0.0, 0.0, 0.0]))
+    if len(box) == 4 and max(abs(float(v)) for v in box) > 1.0:
+        norm_box = [float(v) / 100.0 for v in box]
+    else:
+        norm_box = [float(v) for v in box]
 
     verifier = get_weapon_verifier()
     result = verifier.process_detection(
         camera_id=camera.id,
         track_id=track_id,
-        detection_box=box,
+        detection_box=norm_box,
         candidate_class=class_name,
         confidence=confidence,
         frame_bytes=frame_bytes,
     )
 
-    if result.status != WeaponVerificationStatus.VERIFIED_AI:
+    if result.status != WeaponVerificationStatus.VERIFIED_AI or not getattr(result, "is_new_alert", True):
         return None
 
     site_id = getattr(camera, "site_id", "site-alpha") or "site-alpha"
@@ -1064,12 +1092,12 @@ def evaluate_weapon_threat_sync(
         detail_msg += f" [Secondary Classifier: {result.secondary_class}]"
 
     first_dt = (
-        datetime.fromtimestamp(result.first_detected_at, tz=timezone.utc)
+        datetime.fromtimestamp(result.first_detected_at, tz=timezone.utc).replace(tzinfo=None)
         if isinstance(result.first_detected_at, (int, float))
         else (result.first_detected_at or now_ts)
     )
     last_dt = (
-        datetime.fromtimestamp(result.last_detected_at, tz=timezone.utc)
+        datetime.fromtimestamp(result.last_detected_at, tz=timezone.utc).replace(tzinfo=None)
         if isinstance(result.last_detected_at, (int, float))
         else (result.last_detected_at or now_ts)
     )
@@ -1078,7 +1106,7 @@ def evaluate_weapon_threat_sync(
         id=alert_id,
         site_id=site_id,
         type="weapon",
-        sev="critical" if result.mean_confidence >= 0.75 else "high",
+        sev="high",
         cam_id=camera.id,
         cam_name=camera.name,
         location=camera.location,
@@ -1157,12 +1185,7 @@ def evaluate_weapon_threat_sync(
         ts=alert.ts,
         snapshot=f"data:image/jpeg;base64,{base64.b64encode(frame_bytes).decode('ascii')}" if frame_bytes else None,
     )
-    try:
-        loop = asyncio.get_event_loop()
-        if loop.is_running():
-            loop.create_task(manager.broadcast_alert(out.model_dump(by_alias=True)))
-    except Exception:
-        pass
+    _dispatch_ws_alert(out)
 
     return alert
 

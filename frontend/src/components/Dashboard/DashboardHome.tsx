@@ -1,9 +1,10 @@
 import React, { useState, useMemo, useRef } from 'react';
 import { useApp } from '../../context/AppContext';
+import { api } from '../../services/api';
 import { PageHeader } from '../PageHeader';
 
 export const DashboardHome: React.FC = () => {
-  const { cams, alerts, openLightbox, showNotice, goToPage } = useApp();
+  const { cams, alerts, openLightbox, showNotice, goToPage, selectCam, currentUser } = useApp();
 
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -88,13 +89,24 @@ export const DashboardHome: React.FC = () => {
     }
   };
 
-  const handleExportSitRep = () => {
+  const handleExportSitRep = async () => {
+    let cryptographicChain = 'Offline / Local Export (Ledger unverified)';
+    if (currentUser?.accessToken) {
+      try {
+        const verify = await api.verifyLedger(currentUser.accessToken);
+        cryptographicChain = verify.intact
+          ? `SHA-256 Ledger Verified (${verify.checkedRecords} records, 0 anomalies)`
+          : `Ledger Integrity Anomaly (${verify.message})`;
+      } catch {
+        cryptographicChain = 'Ledger verification unavailable';
+      }
+    }
     const sitrep = {
       report: 'IBVAP Tactical Defense Situation Report',
       timestamp: new Date().toISOString(),
       activeCameras: `${onlineCamsCount}/${cams.length}`,
       openThreats: openAlertsCount,
-      cryptographicChain: 'SHA-256 Ledger Verified (0 Anomalies)',
+      cryptographicChain,
       records: alerts.map(a => ({ id: a.id, event: a.detail, camera: a.camName, severity: a.sev, time: a.ts }))
     };
     const blob = new Blob([JSON.stringify(sitrep, null, 2)], { type: 'application/json' });
@@ -103,18 +115,18 @@ export const DashboardHome: React.FC = () => {
     link.href = url;
     link.download = `IBVAP-SitRep-${new Date().toISOString().slice(0, 10)}.json`;
     link.click();
-    URL.revokeObjectURL(url);
-    showNotice('success', 'Situation Report exported with cryptographic SHA-256 proof.');
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showNotice('success', `Situation Report exported (${cryptographicChain}).`);
   };
 
   return (
-    <div className="dashboard-shell flex-1 h-full overflow-y-auto px-5 md:px-8 py-5 md:py-6 max-w-[1560px] w-full mx-auto space-y-5">
+    <div className="dashboard-shell flex-1 h-full overflow-y-auto px-4 sm:px-5 md:px-8 py-5 md:py-6 max-w-[1560px] w-full mx-auto space-y-5 min-w-0">
       <PageHeader
         icon="ti-layout-dashboard"
         title="Overview"
       >
         <button
-          onClick={handleExportSitRep}
+          onClick={() => void handleExportSitRep()}
           className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[9px] spatial-glass text-xs font-semibold text-txt-primary hover:bg-surface/90 transition-colors cursor-pointer"
         >
           <i className="ti ti-download" aria-hidden="true" />
@@ -122,7 +134,7 @@ export const DashboardHome: React.FC = () => {
         </button>
         <button
           onClick={() => goToPage('alerts')}
-          className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-[9px] text-white font-bold text-xs brand-button hover:-translate-y-0.5 transition-all cursor-pointer"
+          className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-[9px] font-bold text-xs brand-button hover:-translate-y-0.5 transition-all cursor-pointer"
         >
           <i className="ti ti-bell-ringing" aria-hidden="true" />
           <span>Open alert feed</span>
@@ -432,11 +444,15 @@ export const DashboardHome: React.FC = () => {
             ) : cams.map((cam, idx) => {
               const isWebcam = cam.sourceType === 'webcam' || cam.supportsWebcam;
               return (
-                <div
+                <button
                   key={cam.id}
-                  className="camera-row cursor-pointer hover:bg-primary-surface/45 dark:hover:bg-white/5 px-1.5 rounded-lg transition-colors"
-                  onClick={() => goToPage('monitor')}
-                  title="Click to view in Live Monitor"
+                  type="button"
+                  className="camera-row w-full text-left cursor-pointer hover:bg-primary-surface/45 dark:hover:bg-white/5 px-1.5 rounded-lg transition-colors"
+                  onClick={() => {
+                    selectCam(cam.id);
+                    goToPage('monitor');
+                  }}
+                  title={`Open ${cam.name} in Live Monitor`}
                 >
                   <span
                     className="camicon"
@@ -454,7 +470,7 @@ export const DashboardHome: React.FC = () => {
                     <i className="dot"></i>
                     {cam.online ? 'Active' : 'Offline'}
                   </span>
-                </div>
+                </button>
               );
             })}
           </section>
@@ -470,7 +486,7 @@ export const DashboardHome: React.FC = () => {
                 value={lookupId}
                 onChange={e => setLookupId(e.target.value)}
                 onKeyDown={e => e.key === 'Enter' && handleLookup()}
-                placeholder="E.g. EVD-24018"
+                placeholder="E.g. EVT-0001 or #104"
                 aria-label="Evidence ID"
               />
               <button

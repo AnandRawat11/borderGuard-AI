@@ -70,8 +70,20 @@ const LiveCameraStage: React.FC<LiveCameraStageProps> = ({
   onFocusSingle,
   onToggleNight
 }) => {
+  const [streamFailed, setStreamFailed] = useState(false);
+
+  useEffect(() => {
+    setStreamFailed(false);
+  }, [streamUrl, tileCam.id, tileCam.online]);
+
   const camRules = fenceRules.filter(
     r => r.cameraId === tileCam.id && r.enabled && (r.ruleType === 'polygon_zone' || r.ruleType === 'loiter_zone') && r.coordinates.length >= 3
+  );
+  const tripwireRules = fenceRules.filter(
+    r => r.cameraId === tileCam.id && r.enabled && r.ruleType === 'tripwire' && r.coordinates.length >= 2
+  );
+  const hasDiagonalTripwire = tripwireRules.some(
+    r => Math.abs(Number(r.coordinates[0][1]) - Number(r.coordinates[1][1])) > 2
   );
   const enabledRulesCount = fenceRules.filter(r => r.cameraId === tileCam.id && r.enabled).length;
 
@@ -200,7 +212,7 @@ const LiveCameraStage: React.FC<LiveCameraStageProps> = ({
 
       {/* Hardware Webcam Activation Prompt */}
       {tileCam.online && isTileWebcam && !camVideoUrl && !hasCamStream && (compact || !frozenFrameUrl) && (
-        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-black/65 backdrop-blur-xs p-4 text-center select-none">
+        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-black/65 backdrop-blur-sm p-4 text-center select-none">
           <div className={`${compact ? 'w-10 h-10 text-xl mb-2' : 'w-16 h-16 text-3xl mb-3'} rounded-2xl bg-teal-500/15 border border-teal-500/40 text-teal-300 flex items-center justify-center shadow-[0_0_24px_rgba(20,184,166,0.25)]`}>
             <i className="ti ti-camera" />
           </div>
@@ -214,7 +226,7 @@ const LiveCameraStage: React.FC<LiveCameraStageProps> = ({
               e.stopPropagation();
               onStartWebcam();
             }}
-            className={`${compact ? 'px-3 py-1.5 text-xs' : 'px-5 py-2.5 text-xs md:text-sm'} rounded-xl brand-button text-white font-bold flex items-center gap-2 shadow-lg shadow-teal-500/30 transition-all transform hover:scale-[1.03] active:scale-95 cursor-pointer`}
+            className={`${compact ? 'px-3 py-1.5 text-xs' : 'px-5 py-2.5 text-xs md:text-sm'} rounded-xl brand-button font-bold flex items-center gap-2 shadow-lg shadow-teal-500/30 transition-all transform hover:scale-[1.03] active:scale-95 cursor-pointer`}
           >
             <i className="ti ti-camera text-base" />
             <span>Start Laptop Camera</span>
@@ -230,26 +242,26 @@ const LiveCameraStage: React.FC<LiveCameraStageProps> = ({
       {/* Live MJPEG Stream for RTSP / Fixture feeds from FastAPI Backend */}
       {tileCam.online && !isTileWebcam && !camVideoUrl && (
         <>
-          <img
-            ref={el => {
-              onRegisterElement(tileCam.id, el);
-              if (isSelected && primaryActiveStreamRef) (primaryActiveStreamRef as any).current = el;
-            }}
-            crossOrigin="anonymous"
-            src={streamUrl}
-            alt={tileCam.name}
-            className="absolute inset-0 w-full h-full object-cover z-0"
-            onError={e => {
-              (e.currentTarget as HTMLElement).style.display = 'none';
-              const fb = document.getElementById(`svg-fb-${tileCam.id}-${compact ? 'grid' : 'single'}`);
-              if (fb) fb.style.display = 'block';
-            }}
-          />
-          <div
-            id={`svg-fb-${tileCam.id}-${compact ? 'grid' : 'single'}`}
-            className="absolute inset-0 z-0 hidden"
-            dangerouslySetInnerHTML={{ __html: getSceneSvg(tileCam.scene) }}
-          />
+          {!streamFailed && (
+            <img
+              ref={el => {
+                onRegisterElement(tileCam.id, el);
+                if (isSelected && primaryActiveStreamRef) (primaryActiveStreamRef as any).current = el;
+              }}
+              crossOrigin="anonymous"
+              src={streamUrl}
+              alt={tileCam.name}
+              className="absolute inset-0 w-full h-full object-cover z-0"
+              onLoad={() => setStreamFailed(false)}
+              onError={() => setStreamFailed(true)}
+            />
+          )}
+          {streamFailed && (
+            <div
+              className="absolute inset-0 z-0"
+              dangerouslySetInnerHTML={{ __html: getSceneSvg(tileCam.scene) }}
+            />
+          )}
         </>
       )}
 
@@ -266,24 +278,61 @@ const LiveCameraStage: React.FC<LiveCameraStageProps> = ({
       <div className="cv-vignette absolute inset-0 z-[1] pointer-events-none" />
       <div className="scanlines absolute inset-0 z-[2] pointer-events-none opacity-40" />
 
-      {/* Configurable Polygon / Loiter Zone Overlay */}
-      {tileCam.online && camRules.length > 0 && (
-        <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 w-full h-full pointer-events-none z-[1]">
+      {/* Configurable Polygon / Loiter Zone & Tripwire Overlay */}
+      {tileCam.online && (camRules.length > 0 || tripwireRules.length > 0) && (
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 w-full h-full pointer-events-none z-[2]">
           {camRules.map(r => (
             <polygon
               key={r.id}
               points={r.coordinates.map(pt => `${pt[0]},${pt[1]}`).join(' ')}
-              fill={camFenceState === 'breach' ? 'rgba(244,63,94,0.14)' : 'rgba(245,158,11,0.12)'}
-              stroke={r.severity === 'high' ? 'rgba(244,63,94,0.75)' : 'rgba(245,158,11,0.75)'}
+              fill={camFenceState === 'breach' ? 'rgba(244,63,94,0.14)' : camFenceState === 'near_warning' ? 'rgba(245,158,11,0.14)' : 'rgba(16,185,129,0.08)'}
+              stroke={camFenceState === 'breach' ? 'rgba(244,63,94,0.85)' : camFenceState === 'near_warning' ? 'rgba(245,158,11,0.85)' : (r.severity === 'high' ? 'rgba(244,63,94,0.75)' : 'rgba(245,158,11,0.75)')}
               strokeWidth="0.6"
               strokeDasharray="2 1.5"
             />
           ))}
+          {tripwireRules.map(r => {
+            const strokeColor = camFenceState === 'breach'
+              ? 'rgba(244,63,94,0.95)'
+              : camFenceState === 'near_warning'
+              ? 'rgba(245,158,11,0.95)'
+              : 'rgba(16,185,129,0.85)';
+            return (
+              <g key={r.id}>
+                <line
+                  x1={r.coordinates[0][0]}
+                  y1={r.coordinates[0][1]}
+                  x2={r.coordinates[1][0]}
+                  y2={r.coordinates[1][1]}
+                  stroke={strokeColor}
+                  strokeWidth="0.8"
+                  strokeDasharray={camFenceState === 'breach' ? undefined : '2 1'}
+                />
+                <circle cx={r.coordinates[0][0]} cy={r.coordinates[0][1]} r="1.1" fill={strokeColor} />
+                <circle cx={r.coordinates[1][0]} cy={r.coordinates[1][1]} r="1.1" fill={strokeColor} />
+              </g>
+            );
+          })}
         </svg>
       )}
 
-      {/* Virtual Fence Line */}
-      {tileCam.online && (
+      {/* Virtual Fence Line / Perimeter Status Badge (shown when fence rules are configured or a threat is active) */}
+      {tileCam.online && (enabledRulesCount > 0 || camFenceState !== 'clear') && (
+        hasDiagonalTripwire ? (
+          <span className={`absolute right-2.5 bottom-9 z-[4] pointer-events-none font-mono ${compact ? 'text-[8px] px-1.5 py-0.5' : 'text-[9px] px-2 py-0.5'} font-bold tracking-wider rounded ${
+            camFenceState === 'breach'
+              ? 'bg-rose-950/90 text-rose-400 border border-rose-500/40 animate-pulse'
+              : (camFenceState === 'near_warning'
+                  ? 'bg-amber-950/80 text-amber-300 border border-amber-400/50'
+                  : 'bg-emerald-950/80 text-emerald-400 border border-emerald-500/40')
+          }`}>
+            {camFenceState === 'breach'
+              ? 'BREACH DETECTED'
+              : (camFenceState === 'near_warning'
+                  ? 'BUFFER ZONE'
+                  : `PERIMETER SECURE${!compact && enabledRulesCount > 0 ? ` · ${enabledRulesCount} RULE(S)` : ''}`)}
+          </span>
+        ) : (
         <div
           className={`fence-line ${camFenceState === 'breach' ? 'breach' : (camFenceState === 'near_warning' ? 'warning' : 'clear')}`}
           style={{ top: `${getPrimaryTripwireY(fenceRules, tileCam.id)}%` }}
@@ -302,12 +351,13 @@ const LiveCameraStage: React.FC<LiveCameraStageProps> = ({
                   : `PERIMETER SECURE${!compact && enabledRulesCount > 0 ? ` · ${enabledRulesCount} RULE(S)` : ''}`)}
           </span>
         </div>
+        )
       )}
 
       {/* Clean OSD Watermarks */}
       {tileCam.online && (
         <>
-          <div className={`osd absolute ${compact ? 'top-2 left-2 px-2 py-0.5 text-[10.5px] max-w-[calc(100%-5.5rem)]' : 'top-3 left-3 px-2.5 py-1 text-xs max-w-[65%]'} font-mono font-semibold text-white/90 z-[5] pointer-events-none drop-shadow flex items-center gap-1.5 bg-black/55 backdrop-blur-xs rounded-md border border-white/10`}>
+          <div className={`osd absolute ${compact ? 'top-2 left-2 px-2 py-0.5 text-[10.5px] max-w-[calc(100%-5.5rem)]' : 'top-3 left-3 px-2.5 py-1 text-xs max-w-[65%]'} font-mono font-semibold text-white/90 z-[5] pointer-events-none drop-shadow flex items-center gap-1.5 bg-black/55 backdrop-blur-sm rounded-md border border-white/10`}>
             <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${
               camFenceState === 'breach' ? 'bg-rose-400 animate-ping' : 'bg-emerald-400 animate-pulse'
             }`} />
@@ -346,7 +396,7 @@ const LiveCameraStage: React.FC<LiveCameraStageProps> = ({
                     onFocusSingle();
                   }}
                   title="Focus on this camera"
-                  className="w-6 h-6 rounded-md bg-black/60 hover:bg-primary text-white border border-white/15 flex items-center justify-center text-xs transition-colors cursor-pointer"
+                  className="w-6 h-6 rounded-md bg-black/60 hover:bg-primary hover:text-primary-text text-white border border-white/15 flex items-center justify-center text-xs transition-colors cursor-pointer"
                 >
                   <i className="ti ti-maximize" aria-hidden="true" />
                 </button>
@@ -381,13 +431,25 @@ const LiveCameraStage: React.FC<LiveCameraStageProps> = ({
         </div>
       ))}
 
-      {/* Watchlist Match Floating Alert Banner */}
-      {tileCam.online && (compact || !frozenFrameUrl) && boxes.some(b => b.class === 'watchlist') && (
-        <div className={`absolute ${compact ? 'top-9 left-2 px-2 py-0.5 text-[10px]' : 'top-12 left-3 px-3 py-1.5 text-xs'} z-10 rounded-lg bg-cyan-950/90 border border-cyan-400 text-cyan-200 font-bold flex items-center gap-1.5 shadow-[0_0_16px_rgba(6,182,212,0.5)] animate-pulse`}>
-          <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-ping" />
-          <span>WATCHLIST PERSON FOUND</span>
-        </div>
-      )}
+      {/* Watchlist Most Wanted Floating Alert Banner */}
+      {tileCam.online && (compact || !frozenFrameUrl) && boxes.some(b => b.class === 'watchlist') && (() => {
+        const wlMatches = boxes.filter(b => b.class === 'watchlist');
+        const names = Array.from(
+          new Set(
+            wlMatches.map(b =>
+              b.subjectName
+                ? `${b.subjectName.toUpperCase()}${b.score ? ` (${Math.round(b.score * 100)}%)` : ''}`
+                : b.label.replace(/^WATCHLIST:\s*/i, '').replace(/^MOST WANTED:\s*/i, '')
+            )
+          )
+        ).join(', ');
+        return (
+          <div className={`absolute ${compact ? 'top-9 left-2 px-2 py-0.5 text-[10px]' : 'top-12 left-3 px-3.5 py-1.5 text-xs'} z-10 rounded-lg bg-rose-950/95 border border-rose-500 text-rose-100 font-bold flex items-center gap-2 shadow-[0_0_20px_rgba(244,63,94,0.65)] animate-pulse max-w-[90%]`}>
+            <span className="w-2 h-2 rounded-full bg-rose-400 animate-ping shrink-0" />
+            <span className="truncate tracking-wide">MOST WANTED: {names}</span>
+          </div>
+        );
+      })()}
     </div>
   );
 };
@@ -429,11 +491,13 @@ export const CamViewport: React.FC<CamViewportProps> = ({ alertsCollapsed = fals
     startWebcam,
     currentUser,
     streamUrls,
+    streamGrants,
     metrics,
     backendConnected,
     apiAvailable,
     demoMode,
-    armed
+    armed,
+    showNotice
   } = useApp();
 
   const maybeSpeakFrameDetection = (
@@ -475,13 +539,41 @@ export const CamViewport: React.FC<CamViewportProps> = ({ alertsCollapsed = fals
   const [isInspectionMinimized, setIsInspectionMinimized] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const frozenObjectUrlRef = useRef<string | null>(null);
   const cam = cams.find(c => c.id === activeCamId) || cams[0];
+
+  const replaceFrozenFrameUrl = (nextUrl: string | null) => {
+    if (frozenObjectUrlRef.current && frozenObjectUrlRef.current.startsWith('blob:')) {
+      URL.revokeObjectURL(frozenObjectUrlRef.current);
+      frozenObjectUrlRef.current = null;
+    }
+    if (nextUrl && nextUrl.startsWith('blob:')) {
+      frozenObjectUrlRef.current = nextUrl;
+    }
+    setFrozenFrameUrl(nextUrl);
+  };
+
+  useEffect(() => {
+    replaceFrozenFrameUrl(null);
+    setAnalysisResult(null);
+    setStepInfo(null);
+    setIsInspectionMinimized(false);
+  }, [activeCamId]);
+
+  useEffect(() => {
+    return () => {
+      if (frozenObjectUrlRef.current && frozenObjectUrlRef.current.startsWith('blob:')) {
+        URL.revokeObjectURL(frozenObjectUrlRef.current);
+        frozenObjectUrlRef.current = null;
+      }
+    };
+  }, []);
 
   // Capture single frame
   const handleCaptureSingleFrame = async () => {
     if (frozenFrameUrl) {
       // Resume live
-      setFrozenFrameUrl(null);
+      replaceFrozenFrameUrl(null);
       setAnalysisResult(null);
       setStepInfo(null);
       setIsInspectionMinimized(false);
@@ -503,30 +595,29 @@ export const CamViewport: React.FC<CamViewportProps> = ({ alertsCollapsed = fals
         if (ctx) {
           ctx.drawImage(captureEl, 0, 0, canvas.width, canvas.height);
           const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
-          setFrozenFrameUrl(dataUrl);
+          replaceFrozenFrameUrl(dataUrl);
           setStepInfo(`Captured instantaneous ${localVideoUrl ? 'video' : 'webcam'} snapshot (${canvas.width}x${canvas.height})`);
 
           // Submit frame to backend for synchronous inspection when not a client-only local feed
-          if (!cam.isLocal) {
-            canvas.toBlob(async (blob) => {
-              if (blob) {
-                try {
-                  const file = new File([blob], 'webcam_snapshot.jpg', { type: 'image/jpeg' });
-                  const res = await api.processSingleFrame(cam.id, file, currentUser?.accessToken, cam.night ? true : undefined);
-                  setAnalysisResult(res);
-                  setStepInfo(`Frame analyzed: ${res.numDetections} objects (${res.processingTimeMs}ms)${res.lowLightApplied ? ' · CLAHE' : ''}`);
-                  maybeSpeakFrameDetection(res.detections, res.alertTriggered, res.alertType);
-                } catch (err) {
-                  console.warn('Backend analysis of captured frame:', err);
-                }
+          if (!cam.isLocal && !cam.id.startsWith('local-')) {
+            const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.85));
+            if (blob) {
+              try {
+                const file = new File([blob], 'webcam_snapshot.jpg', { type: 'image/jpeg' });
+                const res = await api.processSingleFrame(cam.id, file, currentUser?.accessToken, cam.night ? true : undefined);
+                setAnalysisResult(res);
+                setStepInfo(`Frame analyzed: ${res.numDetections} objects (${res.processingTimeMs}ms)${res.lowLightApplied ? ' · CLAHE' : ''}`);
+                maybeSpeakFrameDetection(res.detections, res.alertTriggered, res.alertType);
+              } catch (err) {
+                console.warn('Backend analysis of captured frame:', err);
               }
-            }, 'image/jpeg', 0.85);
+            }
           }
         }
-      } else {
+      } else if (!cam.isLocal && !cam.id.startsWith('local-')) {
         // Capture from backend video stream
-        const url = api.getSingleFrameUrl(cam.id, currentUser?.accessToken);
-        setFrozenFrameUrl(url);
+        const url = api.getGrantedFrameUrl(cam.id, streamGrants[cam.id]);
+        replaceFrozenFrameUrl(url);
         setStepInfo(`Captured instantaneous snapshot at ${new Date().toLocaleTimeString()}`);
         try {
           const res = await api.processSingleFrame(cam.id, undefined, currentUser?.accessToken, cam.night ? true : undefined);
@@ -536,10 +627,12 @@ export const CamViewport: React.FC<CamViewportProps> = ({ alertsCollapsed = fals
         } catch (err) {
           console.warn('Backend analysis of single frame:', err);
         }
+      } else {
+        showNotice('error', 'Local feed is not ready to capture yet.');
       }
     } catch (e: any) {
       console.error(e);
-      alert(`Capture single frame error: ${e.message}`);
+      showNotice('error', `Capture single frame error: ${e.message}`);
     } finally {
       setIsProcessing(false);
     }
@@ -547,21 +640,26 @@ export const CamViewport: React.FC<CamViewportProps> = ({ alertsCollapsed = fals
 
   // Step 1 frame forward
   const handleStepFrame = async () => {
+    if (cam.isLocal || cam.id.startsWith('local-')) {
+      showNotice('error', 'Frame-by-frame stepping is available on backend camera streams only.');
+      return;
+    }
     try {
       setIsProcessing(true);
       const result = await api.stepFrame(cam.id, currentUser?.accessToken);
-      const url = api.getSingleFrameUrl(cam.id, currentUser?.accessToken);
-      setFrozenFrameUrl(url);
+      const url = api.getGrantedFrameUrl(cam.id, streamGrants[cam.id]);
+      replaceFrozenFrameUrl(url);
       setStepInfo(`Stepped to Frame #${result.frameIndex} (${result.detectionsCount} detections)`);
       try {
-        const res = await api.processSingleFrame(cam.id, undefined, currentUser?.accessToken);
+        const res = await api.processSingleFrame(cam.id, undefined, currentUser?.accessToken, cam.night ? true : undefined);
         setAnalysisResult(res);
+        maybeSpeakFrameDetection(res.detections, res.alertTriggered, res.alertType);
       } catch (err) {
         console.warn('Step frame analysis:', err);
       }
     } catch (e: any) {
       console.error(e);
-      alert(`Step frame error: ${e.message}`);
+      showNotice('error', `Step frame error: ${e.message}`);
     } finally {
       setIsProcessing(false);
     }
@@ -574,13 +672,16 @@ export const CamViewport: React.FC<CamViewportProps> = ({ alertsCollapsed = fals
     try {
       setIsProcessing(true);
       const objectUrl = URL.createObjectURL(file);
-      setFrozenFrameUrl(objectUrl);
+      replaceFrozenFrameUrl(objectUrl);
       setStepInfo(`Analyzing uploaded image: ${file.name}...`);
 
       // 1. Client-Side Neural AI Detection (MobileNetV2 COCO-SSD)
       const img = new Image();
       img.src = objectUrl;
-      await new Promise((resolve) => { img.onload = resolve; });
+      await new Promise((resolve, reject) => {
+        img.onload = resolve;
+        img.onerror = () => reject(new Error('Invalid or unsupported image file.'));
+      });
 
       let clientDets: any[] = [];
       try {
@@ -620,38 +721,48 @@ export const CamViewport: React.FC<CamViewportProps> = ({ alertsCollapsed = fals
       }
 
       // 2. Server-Side YOLOv5/YOLOv8 ONNX Detection (respects IR Night / low-light CLAHE when active)
-      try {
-        const res = await api.processSingleFrame(cam.id, file, currentUser?.accessToken, cam.night ? true : undefined);
-        if (res.detections && res.detections.length > 0) {
-          // If backend returned detections, use high-accuracy YOLO ONNX detections
-          setAnalysisResult(res);
-          setStepInfo(`YOLO ONNX: ${res.detections.length} target${res.detections.length !== 1 ? 's' : ''} (${res.processingTimeMs}ms)${res.lowLightApplied ? ' · CLAHE' : ''}`);
-          maybeSpeakFrameDetection(res.detections, res.alertTriggered, res.alertType);
-        } else if (clientDets.length > 0) {
-          maybeSpeakFrameDetection(
-            clientDets,
-            clientDets.some(d => d.className === 'knife' || d.className === 'scissors'),
-            clientDets.some(d => d.className === 'knife') ? 'weapon' : undefined,
-          );
-        } else if (clientDets.length === 0) {
-          setAnalysisResult(res);
-          setStepInfo(`0 targets detected (${res.processingTimeMs}ms)${res.lowLightApplied ? ' · CLAHE' : ''}`);
+      if (!cam.isLocal && !cam.id.startsWith('local-')) {
+        try {
+          const res = await api.processSingleFrame(cam.id, file, currentUser?.accessToken, cam.night ? true : undefined);
+          if (res.detections && res.detections.length > 0) {
+            // If backend returned detections, use high-accuracy YOLO ONNX detections
+            setAnalysisResult(res);
+            setStepInfo(`YOLO ONNX: ${res.detections.length} target${res.detections.length !== 1 ? 's' : ''} (${res.processingTimeMs}ms)${res.lowLightApplied ? ' · CLAHE' : ''}`);
+            maybeSpeakFrameDetection(res.detections, res.alertTriggered, res.alertType);
+          } else if (clientDets.length > 0) {
+            maybeSpeakFrameDetection(
+              clientDets,
+              clientDets.some(d => d.className === 'knife' || d.className === 'scissors'),
+              clientDets.some(d => d.className === 'knife') ? 'weapon' : undefined,
+            );
+          } else if (clientDets.length === 0) {
+            setAnalysisResult(res);
+            setStepInfo(`0 targets detected (${res.processingTimeMs}ms)${res.lowLightApplied ? ' · CLAHE' : ''}`);
+          }
+        } catch (backendErr: any) {
+          console.warn('Backend YOLO processing error:', backendErr);
+          if (clientDets.length > 0) {
+            maybeSpeakFrameDetection(
+              clientDets,
+              clientDets.some(d => d.className === 'knife' || d.className === 'scissors'),
+              clientDets.some(d => d.className === 'knife') ? 'weapon' : undefined,
+            );
+          } else {
+            showNotice('error', `Analysis error: ${backendErr.message}`);
+          }
         }
-      } catch (backendErr: any) {
-        console.warn('Backend YOLO processing error:', backendErr);
-        if (clientDets.length > 0) {
-          maybeSpeakFrameDetection(
-            clientDets,
-            clientDets.some(d => d.className === 'knife' || d.className === 'scissors'),
-            clientDets.some(d => d.className === 'knife') ? 'weapon' : undefined,
-          );
-        } else {
-          alert(`Analysis error: ${backendErr.message}`);
-        }
+      } else if (clientDets.length > 0) {
+        maybeSpeakFrameDetection(
+          clientDets,
+          clientDets.some(d => d.className === 'knife' || d.className === 'scissors'),
+          clientDets.some(d => d.className === 'knife') ? 'weapon' : undefined,
+        );
+      } else {
+        setStepInfo('0 targets detected (local image)');
       }
     } catch (err: any) {
       console.error(err);
-      alert(`Frame analysis error: ${err.message}`);
+      showNotice('error', `Frame analysis error: ${err.message}`);
     } finally {
       setIsProcessing(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -709,7 +820,7 @@ export const CamViewport: React.FC<CamViewportProps> = ({ alertsCollapsed = fals
         </div>
         <button
           onClick={() => goToPage('camgrid')}
-          className="px-4 py-2 rounded-[10px] brand-button text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+          className="px-4 py-2 rounded-[10px] brand-button text-xs font-bold flex items-center gap-1.5 cursor-pointer"
         >
           <i className="ti ti-plus" aria-hidden="true" />
           <span>Add Camera Feed</span>
@@ -785,7 +896,7 @@ export const CamViewport: React.FC<CamViewportProps> = ({ alertsCollapsed = fals
     ? displayedBoxes.filter(b => ['car', 'truck', 'bus', 'motorcycle', 'bicycle'].includes(b.class || '')).length
     : null;
 
-  const currentFps = webcamFps > 0
+  const currentFps = isCurrentCamWebcam
     ? webcamFps
     : !cam.online
     ? 0

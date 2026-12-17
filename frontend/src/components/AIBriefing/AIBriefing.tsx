@@ -55,8 +55,8 @@ export const AIBriefing: React.FC = () => {
   const [result, setResult] = useState<BriefingResult | null>(null);
   const [keyStatus, setKeyStatus] = useState<Agent37KeyStatus | null>(null);
 
-  const canRunBriefing = currentUser?.role === 'supervisor' || currentUser?.role === 'admin';
-  const isAdmin = currentUser?.role === 'admin';
+  const canRunBriefing = Boolean(currentUser?.accessToken) && (currentUser?.role === 'supervisor' || currentUser?.role === 'admin');
+  const isAdmin = Boolean(currentUser?.accessToken) && currentUser?.role === 'admin';
 
   useEffect(() => {
     let active = true;
@@ -305,14 +305,14 @@ export const AIBriefing: React.FC = () => {
               </div>
             </div>
 
-            {b.key_incidents.length > 0 && (
+            {(b.key_incidents || []).length > 0 && (
               <div className="spatial-glass overflow-hidden">
                 <div className="flex items-center gap-2 px-5 py-3.5 border-b border-border-subtle">
                   <i className="ti ti-flag text-status-danger" />
                   <span className="text-[11px] font-bold uppercase tracking-widest text-txt-muted">Key Incidents</span>
                 </div>
                 <div className="divide-y divide-border-subtle bg-surface/45">
-                  {b.key_incidents.map((inc, i) => (
+                  {(b.key_incidents || []).map((inc, i) => (
                     <div key={i} className="flex items-start gap-3 px-5 py-3.5">
                       <i
                         className="ti ti-bell text-sm shrink-0 mt-0.5"
@@ -322,7 +322,9 @@ export const AIBriefing: React.FC = () => {
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 mb-0.5">
                           <span className="text-[11px] font-bold text-txt-primary capitalize">{inc.type}</span>
-                          <span className="text-[10px] text-txt-muted font-mono">· {inc.camera} · {inc.id?.slice(0, 10)}…</span>
+                          <span className="text-[10px] text-txt-muted font-mono">
+                            · {inc.camera} · {inc.id && inc.id.length > 10 ? `${inc.id.slice(0, 10)}…` : (inc.id || 'N/A')}
+                          </span>
                         </div>
                         <p className="text-[12px] text-txt-secondary">{inc.significance}</p>
                       </div>

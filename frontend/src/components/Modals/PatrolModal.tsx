@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Alert } from '../../types';
 import { api, TacticalRecommendation } from '../../services/api';
 import { useApp } from '../../context/AppContext';
@@ -15,15 +15,21 @@ export const PatrolModal: React.FC<PatrolModalProps> = ({ alert, onClose, onAckn
   const [recommendation, setRecommendation] = useState<TacticalRecommendation | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [reviewing, setReviewing] = useState<boolean>(false);
-  const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<{ message: string; isError?: boolean } | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
+    if (!alert) return;
+    previousFocusRef.current = document.activeElement as HTMLElement | null;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      previousFocusRef.current?.focus?.();
+    };
+  }, [alert, onClose]);
 
   useEffect(() => {
     if (!alert) return;
@@ -55,9 +61,9 @@ export const PatrolModal: React.FC<PatrolModalProps> = ({ alert, onClose, onAckn
         currentUser?.accessToken
       );
       setRecommendation(updated);
-      setActionNotice(`Tactical recommendation ${newStatus.toUpperCase()}`);
+      setActionNotice({ message: `Tactical recommendation ${newStatus.toUpperCase()}` });
     } catch (err: any) {
-      setActionNotice(`Review failed: ${err.message}`);
+      setActionNotice({ message: `Review failed: ${err.message}`, isError: true });
     } finally {
       setReviewing(false);
     }
@@ -66,7 +72,7 @@ export const PatrolModal: React.FC<PatrolModalProps> = ({ alert, onClose, onAckn
   const handleDispatchAck = () => {
     if (alert && onAcknowledge) {
       onAcknowledge(alert.id);
-      setActionNotice('Dispatch acknowledged by patrol unit');
+      setActionNotice({ message: 'Dispatch acknowledged by patrol unit' });
     }
   };
 
@@ -74,16 +80,15 @@ export const PatrolModal: React.FC<PatrolModalProps> = ({ alert, onClose, onAckn
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="patrol-modal-title"
       onClick={e => {
         if (e.target === e.currentTarget) onClose();
       }}
       className="fixed inset-0 z-[210] flex items-center justify-center p-3 sm:p-4 bg-slate-950/30 backdrop-blur-md"
     >
-      <SpatialOverlay
-        className="w-full max-w-lg ui-dialog spatial-glass-overlay overflow-hidden flex flex-col max-h-[92vh] text-txt-primary"
-        role="dialog"
-        aria-label="Patrol Tactical Dispatch Mode"
-      >
+      <SpatialOverlay className="w-full max-w-lg ui-dialog spatial-glass-overlay overflow-hidden flex flex-col max-h-[92vh] text-txt-primary">
         <div className="flex items-center justify-between px-5 py-4 border-b border-border-subtle">
           <div className="flex items-center gap-2">
             <span className="w-2 h-2 rounded-full bg-status-danger animate-pulse" />
@@ -101,9 +106,16 @@ export const PatrolModal: React.FC<PatrolModalProps> = ({ alert, onClose, onAckn
         </div>
 
         {actionNotice && (
-          <div className="bg-status-success-surface border-b border-emerald-500/30 px-5 py-2 text-xs text-status-success flex items-center gap-2">
-            <i className="ti ti-circle-check"></i>
-            <span>{actionNotice}</span>
+          <div
+            role={actionNotice.isError ? 'alert' : 'status'}
+            className={`px-5 py-2 text-xs flex items-center gap-2 border-b ${
+              actionNotice.isError
+                ? 'bg-status-danger-surface border-status-danger-border text-status-danger'
+                : 'bg-status-success-surface border-emerald-500/30 text-status-success'
+            }`}
+          >
+            <i className={`ti ${actionNotice.isError ? 'ti-alert-circle' : 'ti-circle-check'}`} aria-hidden="true" />
+            <span>{actionNotice.message}</span>
           </div>
         )}
 

@@ -61,9 +61,9 @@ INITIAL_ALERTS = [
 ]
 
 DEMO_USERS = [
-    ("admin", os.getenv("IBVAP_DEMO_ADMIN_PASSWORD", "admin123"), "admin"),
-    ("supervisor", os.getenv("IBVAP_DEMO_SUPERVISOR_PASSWORD", "supervisor123"), "supervisor"),
-    ("operator", os.getenv("IBVAP_DEMO_OPERATOR_PASSWORD", "operator123"), "operator"),
+    ("admin", os.getenv("IBVAP_DEMO_ADMIN_PASSWORD") or "admin123", "admin"),
+    ("supervisor", os.getenv("IBVAP_DEMO_SUPERVISOR_PASSWORD") or "supervisor123", "supervisor"),
+    ("operator", os.getenv("IBVAP_DEMO_OPERATOR_PASSWORD") or "operator123", "operator"),
 ]
 
 

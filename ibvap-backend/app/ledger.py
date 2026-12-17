@@ -11,24 +11,21 @@ build that stretch goal.
 """
 import hashlib
 import json
+import threading
 from sqlalchemy.orm import Session
-from sqlalchemy import asc
+from sqlalchemy.exc import IntegrityError
 
 from . import models
 from .schemas import LedgerVerifyResult
 
 GENESIS_HASH = "0" * 64
+_ledger_lock = threading.RLock()
 
 
 def _canonical_alert_payload(alert: models.Alert) -> str:
-    """Deterministic string representation of the fields that must not
-    silently change. Uses ENCRYPTED field values (not decrypted plaintext)
-    so the ledger doesn't require the AES key to verify — it only cares
-    that the stored ciphertext blob hasn't moved, which is true if and only
-    if the underlying plaintext hasn't moved (encryption is deterministic
-    per-nonce, but we hash the ciphertext as stored, which is what matters:
-    if a row is edited, its ciphertext blob necessarily changes too, since
-    edits happen at the plaintext level before re-encryption)."""
+    """Deterministic string representation of immutable alert fields captured
+    when the alert was logged. Excludes mutable workflow disposition columns
+    like `reviewed`/`state` so normal operator triage never breaks the chain."""
     payload = {
         "id": alert.id,
         "type": alert.type,
@@ -37,8 +34,7 @@ def _canonical_alert_payload(alert: models.Alert) -> str:
         "confidence": alert.confidence,
         "track_id": alert.track_id,
         "detail_enc": alert.detail_enc,
-        "reviewed": alert.reviewed,
-        "ts": alert.ts.isoformat(),
+        "ts": alert.ts.isoformat() if alert.ts else None,
         "snapshot_enc": alert.snapshot_enc,
     }
     return json.dumps(payload, sort_keys=True, separators=(",", ":"))
@@ -50,26 +46,39 @@ def compute_hash(alert: models.Alert, prev_hash: str) -> str:
 
 
 def append_to_ledger(db: Session, alert: models.Alert) -> models.LedgerRecord:
-    """Call this immediately after inserting a new Alert row."""
-    last = (
-        db.query(models.LedgerRecord)
-        .order_by(models.LedgerRecord.seq.desc())
-        .first()
-    )
-    prev_hash = last.record_hash if last else GENESIS_HASH
-    seq = (last.seq + 1) if last else 0
+    """Append a hash-chained LedgerRecord for a newly persisted alert."""
+    site_id = getattr(alert, "site_id", None) or "site-alpha"
+    with _ledger_lock:
+        for attempt in range(5):
+            last = (
+                db.query(models.LedgerRecord)
+                .order_by(models.LedgerRecord.seq.desc())
+                .first()
+            )
+            prev_hash = last.record_hash if last else GENESIS_HASH
+            seq = (last.seq + 1) if last else 0
 
-    record_hash = compute_hash(alert, prev_hash)
-    record = models.LedgerRecord(
-        seq=seq,
-        alert_id=alert.id,
-        prev_hash=prev_hash,
-        record_hash=record_hash,
-    )
-    db.add(record)
-    db.commit()
-    db.refresh(record)
-    return record
+            record_hash = compute_hash(alert, prev_hash)
+            record = models.LedgerRecord(
+                site_id=site_id,
+                seq=seq,
+                alert_id=alert.id,
+                prev_hash=prev_hash,
+                record_hash=record_hash,
+            )
+            db.add(record)
+            try:
+                db.commit()
+                db.refresh(record)
+                return record
+            except IntegrityError:
+                db.rollback()
+                if attempt == 4:
+                    raise
+                existing = db.query(models.LedgerRecord).filter(models.LedgerRecord.alert_id == alert.id).first()
+                if existing:
+                    return existing
+        raise RuntimeError("Failed to append LedgerRecord")
 
 
 def verify_chain(db: Session) -> LedgerVerifyResult:

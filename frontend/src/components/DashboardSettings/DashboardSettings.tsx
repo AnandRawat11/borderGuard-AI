@@ -7,10 +7,11 @@ import {
 } from '../../services/agent37';
 import { useApp, DEMO_MODE } from '../../context/AppContext';
 import { PageHeader } from '../PageHeader';
+import { ConfirmModal } from '../Modals/ConfirmModal';
 
 export const DashboardSettings: React.FC = () => {
   const { currentUser, showNotice } = useApp();
-  const isAdmin = currentUser?.role === 'admin';
+  const isAdmin = Boolean(currentUser?.accessToken) && currentUser?.role === 'admin';
 
   const [keyStatus, setKeyStatus] = useState<Agent37KeyStatus | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(true);
@@ -23,10 +24,29 @@ export const DashboardSettings: React.FC = () => {
   const [deleting, setDeleting] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saveSuccess, setSaveSuccess] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   useEffect(() => {
-    if (!isAdmin) return;
-    fetchStatus();
+    if (!isAdmin) {
+      setLoadingStatus(false);
+      return;
+    }
+    let active = true;
+    setLoadingStatus(true);
+    getAgent37Settings(currentUser?.accessToken)
+      .then(s => {
+        if (!active) return;
+        setKeyStatus(s);
+        if (s?.base_url) setBaseUrl(s.base_url);
+        if (s?.model) setModelName(s.model);
+      })
+      .catch(() => {
+        if (active) setKeyStatus(null);
+      })
+      .finally(() => {
+        if (active) setLoadingStatus(false);
+      });
+    return () => { active = false; };
   }, [isAdmin, currentUser?.accessToken]);
 
   async function fetchStatus() {
@@ -65,7 +85,7 @@ export const DashboardSettings: React.FC = () => {
         note: 'Direct Gemini API key from Google AI Studio',
       };
     }
-    if (k.startsWith('mock_') || k.startsWith('test_') || k.toLowerCase().includes('demo')) {
+    if (k.startsWith('mock_') || k.startsWith('test_') || k === 'agent37-demo-key') {
       return {
         id: 'demo',
         name: 'Local Demo / Simulation',
@@ -113,9 +133,15 @@ export const DashboardSettings: React.FC = () => {
     }
   }
 
-  async function handleDelete() {
-    if (!window.confirm('Remove the AI Intelligence API key? AI features will be disabled.')) return;
+  function handleDelete() {
+    setConfirmDeleteOpen(true);
+  }
+
+  async function confirmDeleteKey() {
+    setConfirmDeleteOpen(false);
     setDeleting(true);
+    setSaveSuccess(false);
+    setSaveError(null);
     try {
       await deleteAgent37Key(currentUser?.accessToken);
       setKeyStatus({ configured: false, masked_key: null });
@@ -273,7 +299,7 @@ export const DashboardSettings: React.FC = () => {
                 <button
                   onClick={handleDelete}
                   disabled={deleting}
-                  className="text-[11px] text-red-400 hover:text-red-300 flex items-center gap-1 transition-colors shrink-0"
+                  className="text-[11px] font-semibold text-status-danger hover:underline flex items-center gap-1 transition-colors shrink-0"
                   id="settings-delete-key-btn"
                 >
                   {deleting ? <i className="ti ti-loader-2 animate-spin" /> : <i className="ti ti-trash" />}
@@ -360,13 +386,13 @@ export const DashboardSettings: React.FC = () => {
 
             {/* Feedback */}
             {saveError && (
-              <div className="flex items-start gap-2.5 bg-red-500/10 border border-red-500/25 rounded-xl p-3.5 text-[12px] text-red-400">
+              <div role="alert" className="flex items-start gap-2.5 bg-status-danger-surface border border-status-danger-border rounded-xl p-3.5 text-[12px] text-status-danger">
                 <i className="ti ti-alert-circle mt-0.5 shrink-0" />
                 <span className="break-all">{saveError}</span>
               </div>
             )}
             {saveSuccess && (
-              <div className="flex items-center gap-2.5 bg-emerald-500/10 border border-emerald-500/25 rounded-xl p-3.5 text-[12px] text-emerald-400">
+              <div role="status" className="flex items-center gap-2.5 bg-status-success-surface border border-status-success-border rounded-xl p-3.5 text-[12px] text-status-success">
                 <i className="ti ti-circle-check shrink-0" />
                 <span>API key saved and validated successfully.</span>
               </div>
@@ -402,6 +428,17 @@ export const DashboardSettings: React.FC = () => {
           <i className="ti ti-shield-lock text-emerald-500 shrink-0" aria-hidden="true" />
           <span>Keys encrypted at rest (AES-256-GCM) or loaded from backend .env (AGENT37_API_KEY). Built-in Local Tactical Analytics runs automatically when no external key is set.</span>
         </div>
+
+        <ConfirmModal
+          isOpen={confirmDeleteOpen}
+          title="Remove AI Intelligence API Key?"
+          message="External Agent37, Gemini, and OpenAI requests will fall back to built-in Local Tactical Analytics until a new key is configured."
+          confirmLabel="Remove API Key"
+          cancelLabel="Keep Key"
+          isDestructive={true}
+          onConfirm={() => void confirmDeleteKey()}
+          onCancel={() => setConfirmDeleteOpen(false)}
+        />
       </div>
     </div>
   );

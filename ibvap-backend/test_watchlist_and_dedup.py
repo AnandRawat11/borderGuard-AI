@@ -267,6 +267,52 @@ class TestWatchlistAndDedup(unittest.TestCase):
                 )
         self.assertEqual(raised.exception.status_code, 413)
 
+    def test_watchlist_live_matcher_status_and_frame_matching(self):
+        from app import watchlist_matcher
+
+        watchlist_matcher.invalidate_cache()
+        status_res = main.get_watchlist_matcher_status("site-alpha", self.db, self.user_payload)
+        self.assertTrue(status_res["matcherAvailable"])
+        self.assertEqual(status_res["matcherMode"], "sface_local")
+
+        raw = self._png_bytes()
+        upload = self._upload(raw)
+        with patch.object(main, "detect_reference_faces", return_value=[[10, 10, 25, 25]]):
+            created = asyncio.run(
+                main.add_watchlist_reference(
+                    "site-alpha", upload, "Wanted Subject A", None, self.db, self.user_payload
+                )
+            )
+
+        vec_same = np.ones((1, 128), dtype=np.float32)
+        vec_same /= np.linalg.norm(vec_same)
+        vec_diff = -vec_same
+
+        probe_upload = self._upload(raw, content_type="image/png", filename="frame.png")
+        with patch.object(watchlist_matcher, "_detect_and_embed", side_effect=[
+            [([0.1, 0.1, 0.4, 0.5], vec_same)],  # probe frame
+            [([0.1, 0.1, 0.4, 0.5], vec_same)],  # reference embedding
+        ]):
+            matched = asyncio.run(
+                main.match_watchlist_frame("site-alpha", probe_upload, self.db, self.user_payload)
+            )
+        self.assertTrue(matched["matcherAvailable"])
+        self.assertEqual(len(matched["matches"]), 1)
+        self.assertEqual(matched["matches"][0]["entryId"], created.id)
+        self.assertEqual(matched["matches"][0]["label"], "Wanted Subject A")
+        self.assertGreaterEqual(matched["matches"][0]["confidence"], 80)
+
+        watchlist_matcher.invalidate_cache(created.id)
+        probe_upload_2 = self._upload(raw, content_type="image/png", filename="frame2.png")
+        with patch.object(watchlist_matcher, "_detect_and_embed", side_effect=[
+            [([0.1, 0.1, 0.4, 0.5], vec_diff)],
+            [([0.1, 0.1, 0.4, 0.5], vec_same)],
+        ]):
+            unmatched = asyncio.run(
+                main.match_watchlist_frame("site-alpha", probe_upload_2, self.db, self.user_payload)
+            )
+        self.assertEqual(unmatched["matches"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

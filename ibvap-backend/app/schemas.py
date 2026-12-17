@@ -1,4 +1,4 @@
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from typing import Optional, List, Dict, Any
 from datetime import datetime
 
@@ -116,7 +116,7 @@ class AlertOut(CamelModel):
     site_id: str = "site-alpha"
     type: str
     sev: str
-    cam_id: str
+    cam_id: Optional[str] = None
     cam_name: str
     location: str
     confidence: int
@@ -743,7 +743,7 @@ class HealthStatus(CamelModel):
     status: str
     service: str
     version: str = "0.5.0"
-    timestamp: datetime = datetime.utcnow()
+    timestamp: datetime = Field(default_factory=datetime.utcnow)
 
 
 class ReadinessStatus(CamelModel):
@@ -753,7 +753,17 @@ class ReadinessStatus(CamelModel):
     camera_workers: int
     active_streams: List[str]
     governance_restricted_mode: bool = False
-    timestamp: datetime = datetime.utcnow()
+    timestamp: datetime = Field(default_factory=datetime.utcnow)
+
+
+class AlertEvidenceOut(CamelModel):
+    alert_id: str
+    site_id: str
+    camera_id: Optional[str] = None
+    captured_at: str
+    content_hash: Optional[str] = None
+    has_snapshot: bool
+    snapshot: Optional[str] = None
 
 
 # ---------- Terrain Enrichment (PRD v1 FR-6) ----------

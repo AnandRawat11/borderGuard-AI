@@ -253,7 +253,7 @@ class YOLODetector:
 
         # Format 2: YOLOv8 [84, 8400] or transposed [8400, 84] (cx, cy, bw, bh, 80_classes)
         else:
-            if outputs.shape[0] < outputs.shape[1]:
+            if outputs.ndim == 2 and outputs.shape[0] == 84 and outputs.shape[1] != 84:
                 outputs = outputs.T
             if outputs.size > 0:
                 cls_scores_mat = outputs[:, 4:]

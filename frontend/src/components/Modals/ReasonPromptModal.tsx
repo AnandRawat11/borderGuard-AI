@@ -32,18 +32,24 @@ export const ReasonPromptModal: React.FC<ReasonPromptModalProps> = ({
 }) => {
   const [reason, setReason] = useState<string>('');
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!isOpen) {
       setReason('');
       return;
     }
+    previousFocusRef.current = document.activeElement as HTMLElement | null;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onCancel();
     };
     window.addEventListener('keydown', handleKeyDown);
-    setTimeout(() => inputRef.current?.focus(), 50);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    const focusTimer = window.setTimeout(() => inputRef.current?.focus(), 50);
+    return () => {
+      window.clearTimeout(focusTimer);
+      window.removeEventListener('keydown', handleKeyDown);
+      previousFocusRef.current?.focus?.();
+    };
   }, [isOpen, onCancel]);
 
   if (!isOpen) return null;
@@ -134,11 +140,11 @@ export const ReasonPromptModal: React.FC<ReasonPromptModalProps> = ({
             <button
               type="submit"
               disabled={!reason.trim()}
-              className={`px-4 py-2 rounded-[10px] text-xs font-bold text-white shadow-xs transition-all cursor-pointer ${
+              className={`px-4 py-2 rounded-[10px] text-xs font-bold shadow-xs transition-all cursor-pointer ${
                 !reason.trim()
-                  ? 'bg-slate-300 dark:bg-slate-700 text-slate-500 cursor-not-allowed'
+                  ? 'bg-slate-300 dark:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-not-allowed'
                   : isFalsePositive
-                  ? 'bg-status-warning hover:bg-amber-800'
+                  ? 'bg-amber-600 hover:bg-amber-700 text-white'
                   : 'brand-button'
               }`}
             >

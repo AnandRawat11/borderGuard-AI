@@ -9,21 +9,39 @@ import hmac
 import hashlib
 import logging
 from datetime import datetime
+from pathlib import Path
 from typing import Dict, List, Any, Optional, Tuple
 from sqlalchemy.orm import Session
 
-from . import models, ledger
+from . import models, ledger, video_stream
 
 logger = logging.getLogger("ibvap.backup")
 
-BACKUP_SIGNING_SECRET = os.getenv("IBVAP_BACKUP_SECRET", "ibvap-secure-backup-signing-key")
+
+def _get_backup_signing_secret() -> str:
+    return os.getenv("IBVAP_BACKUP_SECRET", "ibvap-secure-backup-signing-key")
+
+
+def resolve_backup_file_path(backup_path: str, base_dir: Optional[str] = "backups") -> str:
+    """Resolve and restrict backup archive paths inside allowed backup directories."""
+    cleaned = (backup_path or "").strip()
+    if not cleaned:
+        raise ValueError("Backup path must not be empty.")
+    target = Path(cleaned).resolve()
+    if base_dir:
+        root = Path(base_dir).resolve()
+        try:
+            target.relative_to(root)
+        except ValueError as exc:
+            raise ValueError(f"Backup path '{cleaned}' must reside within '{base_dir}' directory.") from exc
+    return str(target)
 
 
 def sign_manifest(manifest_dict: Dict[str, Any]) -> str:
     """HMAC-SHA256 signature over canonical manifest metadata (FR-5.2)."""
     canon = json.dumps(manifest_dict, sort_keys=True)
     return hmac.new(
-        BACKUP_SIGNING_SECRET.encode("utf-8"),
+        _get_backup_signing_secret().encode("utf-8"),
         canon.encode("utf-8"),
         hashlib.sha256
     ).hexdigest()
@@ -52,7 +70,13 @@ def generate_site_backup(db: Session, site_id: str, backup_dir: str = "backups")
             "retention_days": site.retention_days if site else 90,
         },
         "cameras": [
-            {"id": c.id, "name": c.name, "location": c.location, "online": c.online, "rtsp_url": c.rtsp_url}
+            {
+                "id": c.id,
+                "name": c.name,
+                "location": c.location,
+                "online": c.online,
+                "rtsp_url": video_stream._mask_uri(c.rtsp_url or ""),
+            }
             for c in cameras
         ],
         "rules": [
@@ -61,9 +85,21 @@ def generate_site_backup(db: Session, site_id: str, backup_dir: str = "backups")
         ],
         "alerts": [
             {
-                "id": a.id, "type": a.type, "sev": a.sev, "cam_id": a.cam_id, "confidence": a.confidence,
-                "track_id": a.track_id, "detail_enc": a.detail_enc, "state": a.state, "ts": a.ts.isoformat() if a.ts else None,
-                "evidence_hash": a.evidence_hash
+                "id": a.id,
+                "type": a.type,
+                "sev": a.sev,
+                "cam_id": a.cam_id,
+                "cam_name": a.cam_name,
+                "location": a.location,
+                "confidence": a.confidence,
+                "track_id": a.track_id,
+                "detail_enc": a.detail_enc,
+                "snapshot_enc": a.snapshot_enc,
+                "reviewed": bool(a.reviewed),
+                "provenance": a.provenance or "detector",
+                "state": a.state,
+                "ts": a.ts.isoformat() if a.ts else None,
+                "evidence_hash": a.evidence_hash,
             }
             for a in alerts
         ],
@@ -216,15 +252,14 @@ def validate_backup_manifest(backup_path: str, expected_site_id: Optional[str] =
                 "message": "Backup manifest and checksum verified successfully"
             }
         else:
-            # Legacy format support
             return {
-                "valid": True,
-                "site_id": data.get("site_id", expected_site_id or "site-alpha"),
-                "schema_version": "1.0",
-                "records_count": data.get("metadata", {}).get("records_count", 0),
-                "signature_valid": True,
-                "checksum_valid": True,
-                "message": "Legacy format validated"
+                "valid": False,
+                "site_id": data.get("site_id", expected_site_id or ""),
+                "schema_version": str(data.get("schema_version", "")),
+                "records_count": 0,
+                "signature_valid": False,
+                "checksum_valid": False,
+                "message": "Unsigned or missing backup manifest/payload structure rejected",
             }
     except Exception as ex:
         return {
@@ -289,30 +324,58 @@ def restore_site_backup(db: Session, backup_path: str, site_id: str) -> Dict[str
                 enabled=rule_data.get("enabled", True)
             ))
 
-    # 4. Restore Alerts & Evidence
+    # 4. Restore Alerts & Evidence Assets
+    cam_meta_by_id = {
+        c_data["id"]: c_data for c_data in payload.get("cameras", []) if isinstance(c_data, dict) and c_data.get("id")
+    }
     for alert_data in payload.get("alerts", []):
         existing_alert = db.query(models.Alert).filter(models.Alert.id == alert_data["id"]).first()
         if not existing_alert:
+            cam_info = cam_meta_by_id.get(alert_data["cam_id"], {})
             db.add(models.Alert(
                 id=alert_data["id"],
                 site_id=restored_site_id,
                 type=alert_data["type"],
                 sev=alert_data["sev"],
                 cam_id=alert_data["cam_id"],
+                cam_name=alert_data.get("cam_name") or cam_info.get("name") or f"Camera {alert_data['cam_id']}",
+                location=alert_data.get("location") or cam_info.get("location") or "Restored Sector",
                 confidence=alert_data.get("confidence", 90),
                 track_id=alert_data.get("track_id", "T101"),
                 detail_enc=alert_data.get("detail_enc"),
+                snapshot_enc=alert_data.get("snapshot_enc"),
+                reviewed=bool(alert_data.get("reviewed", False)),
+                provenance=alert_data.get("provenance", "detector"),
                 state=alert_data.get("state", "open"),
                 evidence_hash=alert_data.get("evidence_hash"),
                 ts=datetime.fromisoformat(alert_data["ts"]) if alert_data.get("ts") else datetime.utcnow()
             ))
 
-    # 5. Restore Ledger Records
+    for ev_data in payload.get("evidence_assets", []):
+        existing_ev = db.query(models.EvidenceAsset).filter(models.EvidenceAsset.id == ev_data["id"]).first()
+        if not existing_ev:
+            db.add(models.EvidenceAsset(
+                id=ev_data["id"],
+                site_id=restored_site_id,
+                alert_id=ev_data["alert_id"],
+                camera_id=ev_data["camera_id"],
+                content_hash=ev_data["content_hash"],
+                encrypted_data=ev_data["encrypted_data"],
+                key_version=ev_data.get("key_version", "v1"),
+                captured_at=datetime.fromisoformat(ev_data["captured_at"]) if ev_data.get("captured_at") else datetime.utcnow()
+            ))
+
+    # 5. Restore Ledger Records (preserve sequence if unoccupied, otherwise allocate next free seq)
     for led_data in payload.get("ledger_records", []):
         existing_led = db.query(models.LedgerRecord).filter(models.LedgerRecord.alert_id == led_data["alert_id"]).first()
         if not existing_led:
+            desired_seq = led_data["seq"]
+            seq_in_use = db.query(models.LedgerRecord).filter(models.LedgerRecord.seq == desired_seq).first()
+            if seq_in_use:
+                last_led = db.query(models.LedgerRecord).order_by(models.LedgerRecord.seq.desc()).first()
+                desired_seq = (last_led.seq + 1) if last_led else 0
             db.add(models.LedgerRecord(
-                seq=led_data["seq"],
+                seq=desired_seq,
                 site_id=restored_site_id,
                 alert_id=led_data["alert_id"],
                 prev_hash=led_data["prev_hash"],

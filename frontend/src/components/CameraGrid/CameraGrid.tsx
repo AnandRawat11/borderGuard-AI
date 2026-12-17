@@ -23,6 +23,7 @@ interface HardwareCameraCardProps {
   onRegisterElement?: (camId: string, el: HTMLVideoElement | HTMLImageElement | null) => void;
   liveDetections?: DetectionBox[];
   camFenceState?: 'clear' | 'near_warning' | 'breach';
+  clockTime?: string;
 }
 
 const HardwareCameraCard: React.FC<HardwareCameraCardProps> = ({
@@ -41,9 +42,15 @@ const HardwareCameraCard: React.FC<HardwareCameraCardProps> = ({
   onRegisterElement,
   liveDetections,
   camFenceState = 'clear',
+  clockTime,
 }) => {
   const imgRef = useRef<HTMLImageElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [streamFailed, setStreamFailed] = useState(false);
+
+  useEffect(() => {
+    setStreamFailed(false);
+  }, [streamUrl, c.id, c.online]);
   const activeStream = localStream || webcamStream;
   const hasStreamOrLocal = Boolean(localStream || isHardwareWebcam);
 
@@ -64,12 +71,24 @@ const HardwareCameraCard: React.FC<HardwareCameraCardProps> = ({
           <div className="dbox-tag">{b.label}</div>
         </div>
       ))}
-      {liveDetections && liveDetections.some(b => b.class === 'watchlist') && (
-        <div className="absolute top-9 left-2 z-10 px-2 py-0.5 rounded bg-cyan-950/90 border border-cyan-400 text-cyan-200 text-[10px] font-bold flex items-center gap-1.5 shadow-[0_0_12px_rgba(6,182,212,0.5)] animate-pulse">
-          <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-ping" />
-          <span>WATCHLIST PERSON FOUND</span>
-        </div>
-      )}
+      {liveDetections && liveDetections.some(b => b.class === 'watchlist') && (() => {
+        const wlMatches = liveDetections.filter(b => b.class === 'watchlist');
+        const names = Array.from(
+          new Set(
+            wlMatches.map(b =>
+              b.subjectName
+                ? `${b.subjectName.toUpperCase()}${b.score ? ` (${Math.round(b.score * 100)}%)` : ''}`
+                : b.label.replace(/^WATCHLIST:\s*/i, '').replace(/^MOST WANTED:\s*/i, '')
+            )
+          )
+        ).join(', ');
+        return (
+          <div className="absolute top-9 left-2 z-10 px-2.5 py-0.5 rounded bg-rose-950/95 border border-rose-500 text-rose-100 text-[10px] font-bold flex items-center gap-1.5 shadow-[0_0_14px_rgba(244,63,94,0.6)] animate-pulse max-w-[90%]">
+            <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-ping shrink-0" />
+            <span className="truncate">MOST WANTED: {names}</span>
+          </div>
+        );
+      })()}
     </>
   );
 
@@ -104,7 +123,7 @@ const HardwareCameraCard: React.FC<HardwareCameraCardProps> = ({
         </div>
         <div className="flex items-center gap-1.5 shrink-0 pointer-events-auto">
           <time className="tabular-nums text-slate-300 pointer-events-none">
-            {new Date().toLocaleTimeString('en-GB')}
+            {clockTime || new Date().toLocaleTimeString('en-GB')}
           </time>
           {onRemove && (
             <button
@@ -178,27 +197,27 @@ const HardwareCameraCard: React.FC<HardwareCameraCardProps> = ({
           </>
         ) : (
           <>
-            <img
-              ref={el => {
-                imgRef.current = el;
-                onRegisterElement?.(c.id, el);
-              }}
-              crossOrigin="anonymous"
-              src={streamUrl}
-              alt={c.name}
-              className="absolute inset-0 w-full h-full object-cover"
-              onError={e => {
-                (e.currentTarget as HTMLElement).style.display = 'none';
-                const fb = document.getElementById(`grid-svg-${c.id}`);
-                if (fb) fb.style.display = 'block';
-              }}
-            />
+            {!streamFailed && (
+              <img
+                ref={el => {
+                  imgRef.current = el;
+                  onRegisterElement?.(c.id, el);
+                }}
+                crossOrigin="anonymous"
+                src={streamUrl}
+                alt={c.name}
+                className="absolute inset-0 w-full h-full object-cover"
+                onLoad={() => setStreamFailed(false)}
+                onError={() => setStreamFailed(true)}
+              />
+            )}
             {renderDetectionBoxes()}
-            <div
-              id={`grid-svg-${c.id}`}
-              className="absolute inset-0 w-full h-full hidden"
-              dangerouslySetInnerHTML={{ __html: getSceneSvg(c.scene) }}
-            />
+            {streamFailed && (
+              <div
+                className="absolute inset-0 w-full h-full"
+                dangerouslySetInnerHTML={{ __html: getSceneSvg(c.scene) }}
+              />
+            )}
           </>
         )
       ) : (
@@ -242,6 +261,7 @@ export const CameraGrid: React.FC = () => {
     cams,
     activeCamId,
     alerts,
+    currentUser,
     webcamStream,
     webcamFps,
     isCamWebcamActive,
@@ -262,6 +282,15 @@ export const CameraGrid: React.FC = () => {
     addLocalCameraFeed,
     clearLocalCameraFeeds
   } = useApp();
+
+  const [clockTime, setClockTime] = useState<string>(() => new Date().toLocaleTimeString('en-GB'));
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setClockTime(new Date().toLocaleTimeString('en-GB'));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const [layout, setLayout] = useState<'2:4' | '3:6' | '3:9' | '4:12'>('2:4');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -338,7 +367,7 @@ export const CameraGrid: React.FC = () => {
     }
   };
 
-  // Add RTSP feed (registers with backend ingestion worker; falls back to shared AppContext local camera if unauthenticated)
+  // Add RTSP feed (registers with backend ingestion worker)
   const handleAddRtsp = async () => {
     const rawUrl = rtspUrl.trim();
     if (!rawUrl) {
@@ -346,10 +375,12 @@ export const CameraGrid: React.FC = () => {
       return;
     }
     const camName = rtspName.trim() || `RTSP Stream #${cams.length + 1}`;
+    const siteId = currentUser?.siteIds?.find(s => s !== '*') || 'site-alpha';
     try {
       const newCam = await addCamera({
         name: camName,
         rtspUrl: rawUrl,
+        siteId,
         location: 'Network Perimeter Ingest',
         priority: 'High',
         online: true
@@ -358,16 +389,8 @@ export const CameraGrid: React.FC = () => {
       setRtspName('');
       setRtspUrl('');
       showNotice('success', `RTSP Camera registered & activated: ${newCam.name}`);
-    } catch {
-      const added = addLocalCameraFeed({
-        type: 'rtsp',
-        name: camName,
-        rtspUrl: rawUrl
-      });
-      setIsAddModalOpen(false);
-      setRtspName('');
-      setRtspUrl('');
-      showNotice('success', `Added RTSP stream: ${added.name}`);
+    } catch (err: any) {
+      showNotice('error', err?.message || 'Failed to register RTSP camera on backend.');
     }
   };
 
@@ -411,11 +434,12 @@ export const CameraGrid: React.FC = () => {
         ctx.drawImage(element, 0, 0, w, h);
         canvas.toBlob(blob => {
           if (blob) {
+            const blobUrl = URL.createObjectURL(blob);
             const link = document.createElement('a');
-            link.href = URL.createObjectURL(blob);
+            link.href = blobUrl;
             link.download = `IBVAP-${feedName.replace(/\s+/g, '_')}-${Date.now()}.png`;
             link.click();
-            URL.revokeObjectURL(link.href);
+            window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
             showNotice('success', `Forensic snapshot saved for ${feedName}.`);
           }
         }, 'image/png');
@@ -551,6 +575,7 @@ export const CameraGrid: React.FC = () => {
                 onRegisterElement={registerCameraElement}
                 liveDetections={cameraDetections[c.id] || (c.id === activeCamId ? liveDetections : [])}
                 camFenceState={cameraFenceStatus[c.id] || 'clear'}
+                clockTime={clockTime}
               />
             );
           })}
@@ -693,7 +718,10 @@ export const CameraGrid: React.FC = () => {
                   ref={fileInputRef}
                   accept="video/*"
                   multiple
-                  onChange={e => handleAddFiles(e.target.files)}
+                  onChange={e => {
+                    handleAddFiles(e.target.files);
+                    e.target.value = '';
+                  }}
                   className="hidden"
                 />
                 <div

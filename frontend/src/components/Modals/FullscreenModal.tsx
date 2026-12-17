@@ -1,4 +1,4 @@
-import React, { useRef, useEffect } from 'react';
+import React, { useRef, useEffect, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { getSceneSvg } from '../../services/mockScenes';
 import { api } from '../../services/api';
@@ -6,10 +6,16 @@ import { api } from '../../services/api';
 export const FullscreenModal: React.FC = () => {
   const { fullscreenCamId, closeFullscreen, cams, webcamStream, localStreams, localVideoUrls, isCamWebcamActive, streamUrls, liveDetections, cameraDetections } = useApp();
   const fsVideoRef = useRef<HTMLVideoElement>(null);
+  const [streamFailed, setStreamFailed] = useState(false);
 
   const cam = cams.find(c => c.id === fullscreenCamId);
   const activeFsStream = cam ? (localStreams[cam.id] || webcamStream) : webcamStream;
   const fsVideoUrl = cam ? localVideoUrls[cam.id] : undefined;
+  const fsStreamUrl = cam ? (streamUrls[cam.id] || api.getStreamUrl(cam.id)) : '';
+
+  useEffect(() => {
+    setStreamFailed(false);
+  }, [cam?.id, fsStreamUrl, cam?.online]);
 
   useEffect(() => {
     if (!fullscreenCamId) return;
@@ -84,21 +90,21 @@ export const FullscreenModal: React.FC = () => {
               />
             ) : (
               <>
-                <img
-                  src={streamUrls[cam.id] || api.getStreamUrl(cam.id)}
-                  alt={cam.name}
-                  className="w-full h-full object-cover"
-                  onError={(e) => {
-                    (e.currentTarget as HTMLElement).style.display = 'none';
-                    const fb = document.getElementById(`fs-svg-${cam.id}`);
-                    if (fb) fb.style.display = 'block';
-                  }}
-                />
-                <div
-                  id={`fs-svg-${cam.id}`}
-                  className="w-full h-full hidden"
-                  dangerouslySetInnerHTML={{ __html: getSceneSvg(cam.scene) }}
-                />
+                {!streamFailed && (
+                  <img
+                    src={fsStreamUrl}
+                    alt={cam.name}
+                    className="w-full h-full object-cover"
+                    onLoad={() => setStreamFailed(false)}
+                    onError={() => setStreamFailed(true)}
+                  />
+                )}
+                {streamFailed && (
+                  <div
+                    className="w-full h-full"
+                    dangerouslySetInnerHTML={{ __html: getSceneSvg(cam.scene) }}
+                  />
+                )}
               </>
             )}
             <div className="cv-vignette absolute inset-0 pointer-events-none" />

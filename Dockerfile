@@ -27,6 +27,7 @@ COPY ibvap-backend/requirements.lock ./ibvap-backend/requirements.lock
 RUN python -m pip install --no-cache-dir -r ibvap-backend/requirements.lock
 COPY ibvap-backend/app ./ibvap-backend/app
 COPY ibvap-backend/fixtures ./ibvap-backend/fixtures
+COPY ibvap-backend/models ./ibvap-backend/models
 COPY ibvap-backend/yolo_weights.onnx ./ibvap-backend/yolo_weights.onnx
 COPY --from=frontend-build /src/frontend/dist ./frontend/dist
 

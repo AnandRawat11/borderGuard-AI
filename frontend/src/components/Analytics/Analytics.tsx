@@ -87,13 +87,13 @@ export const Analytics: React.FC = () => {
     night: 'Night Activity'
   };
 
-  const typeCounts = types.map(t => ({
+  const typeCounts = useMemo(() => types.map(t => ({
     type: t,
     label: TYPE_META[t].label,
     shortLabel: typeShortLabels[t] || TYPE_META[t].label,
     color: typeColors[t] || '--primary',
     count: alerts.filter(a => a.type === t).length
-  }));
+  })), [alerts]);
 
   // =========================================================================
   // 24-HOUR INCIDENT TIMELINE HISTOGRAM DATA
@@ -139,6 +139,15 @@ export const Analytics: React.FC = () => {
   const maxHourlyCount = Math.max(...hourlyData.map(h => h.total), 1);
   const total24hIncidents = hourlyData.reduce((acc, h) => acc + h.total, 0);
   const peakHour = hourlyData.reduce((max, h) => (h.total > max.total ? h : max), hourlyData[0]);
+  const rateDivisorHours = useMemo(() => {
+    if (timeRange === '24h') return 24;
+    if (timeRange === '7d') return 168;
+    if (alerts.length < 2) return 24;
+    const timestamps = alerts.map(a => new Date(a.ts).getTime()).filter(n => Number.isFinite(n));
+    if (timestamps.length < 2) return 24;
+    const spanHrs = (Math.max(...timestamps) - Math.min(...timestamps)) / 3600000;
+    return Math.max(1, spanHrs);
+  }, [timeRange, alerts]);
 
   // Draw interactive Donut Canvas
   useEffect(() => {
@@ -209,7 +218,7 @@ export const Analytics: React.FC = () => {
 
   // Chronological Forensic Timeline Feed with Multi-factor Search
   const chronologicalAlerts = useMemo(() => {
-    let list = alerts.slice().sort((a, b) => b.ts.getTime() - a.ts.getTime());
+    let list = alerts.slice().sort((a, b) => new Date(b.ts).getTime() - new Date(a.ts).getTime());
     if (timelineFilter === 'weapon') list = list.filter(a => a.type === 'weapon');
     else if (timelineFilter === 'intrusion') list = list.filter(a => a.type === 'intrusion');
     else if (timelineFilter === 'critical') list = list.filter(a => a.sev === 'high');
@@ -230,7 +239,7 @@ export const Analytics: React.FC = () => {
   }, [alerts, timelineFilter, searchQuery]);
 
   return (
-    <div className="flex-1 h-full overflow-y-auto min-h-0 px-5 md:px-8 py-5 md:py-6 max-w-[1560px] w-full mx-auto space-y-5 bg-transparent text-txt-primary scroll-smooth">
+    <div className="flex-1 h-full overflow-y-auto min-h-0 min-w-0 px-4 sm:px-5 md:px-8 py-5 md:py-6 max-w-[1560px] w-full mx-auto space-y-5 bg-transparent text-txt-primary scroll-smooth">
       <PageHeader
         icon="ti-history"
         title="Event timeline"
@@ -406,33 +415,35 @@ export const Analytics: React.FC = () => {
                 className="flex-1 flex flex-col items-center justify-end h-full group relative cursor-pointer z-1"
               >
                 {isHovered && (
-                  <SpatialOverlay
-                    className={`spatial-glass-overlay absolute top-1 z-30 text-txt-primary p-3 text-[11px] min-w-[165px] pointer-events-none ${
+                  <div
+                    className={`absolute top-1 z-30 pointer-events-none ${
                       i <= 2 ? 'left-0' : i >= 21 ? 'right-0' : '-translate-x-1/2 left-1/2'
                     }`}
                   >
-                    <div className="font-extrabold border-b border-border-subtle pb-1.5 mb-2 flex items-center justify-between">
-                      <span className="flex items-center gap-1.5">
-                        <i className="ti ti-clock text-primary" />
-                        <span>{h.label} Window</span>
-                      </span>
-                      <span className="font-mono text-txt-primary font-black">{h.total} events</span>
-                    </div>
-                    <div className="space-y-1.5 text-[10.5px]">
-                      <div className="flex justify-between items-center text-status-danger">
-                        <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-rose-500" />Weapons:</span>
-                        <strong className="font-mono font-bold">{h.weapons}</strong>
+                    <SpatialOverlay className="spatial-glass-overlay text-txt-primary p-3 text-[11px] min-w-[165px]">
+                      <div className="font-extrabold border-b border-border-subtle pb-1.5 mb-2 flex items-center justify-between">
+                        <span className="flex items-center gap-1.5">
+                          <i className="ti ti-clock text-primary" />
+                          <span>{h.label} Window</span>
+                        </span>
+                        <span className="font-mono text-txt-primary font-black">{h.total} events</span>
                       </div>
-                      <div className="flex justify-between items-center text-status-warning">
-                        <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-amber-500" />Intrusions:</span>
-                        <strong className="font-mono font-bold">{h.intrusions}</strong>
+                      <div className="space-y-1.5 text-[10.5px]">
+                        <div className="flex justify-between items-center text-status-danger">
+                          <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-rose-500" />Weapons:</span>
+                          <strong className="font-mono font-bold">{h.weapons}</strong>
+                        </div>
+                        <div className="flex justify-between items-center text-status-warning">
+                          <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-amber-500" />Intrusions:</span>
+                          <strong className="font-mono font-bold">{h.intrusions}</strong>
+                        </div>
+                        <div className="flex justify-between items-center text-primary">
+                          <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-primary" />Other:</span>
+                          <strong className="font-mono font-bold">{h.other}</strong>
+                        </div>
                       </div>
-                      <div className="flex justify-between items-center text-primary">
-                        <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-primary" />Other:</span>
-                        <strong className="font-mono font-bold">{h.other}</strong>
-                      </div>
-                    </div>
-                  </SpatialOverlay>
+                    </SpatialOverlay>
+                  </div>
                 )}
 
                 {isPeak && (
@@ -503,7 +514,7 @@ export const Analytics: React.FC = () => {
           </div>
           <div className="py-2 md:px-4">
             <span className="text-[10px] text-txt-muted font-semibold block uppercase tracking-wider">Average Incident Rate</span>
-            <b className="text-base font-mono font-extrabold text-teal-600 dark:text-teal-400 mt-0.5 block tabular-nums">{(total24hIncidents / 24).toFixed(1)} events/hr</b>
+            <b className="text-base font-mono font-extrabold text-teal-600 dark:text-teal-400 mt-0.5 block tabular-nums">{(total24hIncidents / rateDivisorHours).toFixed(1)} events/hr</b>
           </div>
           <div className="py-2 md:px-4">
             <span className="text-[10px] text-txt-muted font-semibold block uppercase tracking-wider">Active Cameras</span>
@@ -917,7 +928,13 @@ export const Analytics: React.FC = () => {
 
                         <span className="inline-flex items-center gap-1.5 text-txt-primary font-mono font-bold tabular-nums">
                           <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                          <span>{Math.round((a.confidence || 0.95) * 100)}% Confidence</span>
+                          <span>
+                            {(() => {
+                              const rawConf = typeof a.confidence === 'number' ? a.confidence : 95;
+                              const pct = rawConf <= 1 ? Math.round(rawConf * 100) : Math.round(rawConf);
+                              return `${Math.min(100, Math.max(0, pct))}% Confidence`;
+                            })()}
+                          </span>
                         </span>
 
                         {a.trackId && (
@@ -970,35 +987,38 @@ export const Analytics: React.FC = () => {
                       </button>
                     </div>
 
-                    {isExpanded && (
+                    {isExpanded && (() => {
+                      const camObj = cams.find(c => c.id === a.camId);
+                      return (
                       <div className="mt-3 pt-3 border-t border-border-subtle text-xs">
                         <div className="font-bold text-[11px] text-txt-primary uppercase tracking-wider mb-2 flex items-center gap-1.5">
                           <i className="ti ti-binary text-primary" />
                           <span>Forensic Telemetry &amp; Audit Anchor</span>
                         </div>
                         <div className="rounded-[8px] border border-border-subtle bg-surface/65 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-border-subtle font-mono text-[11px] overflow-hidden">
-                          <div className="p-2.5">
+                          <div className="p-2.5 min-w-0">
                             <span className="text-[9.5px] text-txt-muted block uppercase">Geo Coordinates</span>
-                            <span className="font-bold text-txt-primary">29.5481°N 74.8763°E</span>
+                            <span className="font-bold text-txt-primary truncate block">{camObj?.geo || a.location || 'Sector N/A'}</span>
                           </div>
-                          <div className="p-2.5">
+                          <div className="p-2.5 min-w-0">
                             <span className="text-[9.5px] text-txt-muted block uppercase">Virtual Fence Rule</span>
-                            <span className="font-bold text-txt-primary truncate block">{a.ruleId || 'rule-cam1-01'}</span>
+                            <span className="font-bold text-txt-primary truncate block">{a.ruleId || 'N/A'}</span>
                           </div>
-                          <div className="p-2.5">
+                          <div className="p-2.5 min-w-0">
                             <span className="text-[9.5px] text-txt-muted block uppercase">Integrity Status</span>
-                            <span className="font-bold text-status-success flex items-center gap-1">
-                              <i className="ti ti-lock text-xs" />
-                              <span>SHA-256 Verified</span>
+                            <span className={`font-bold flex items-center gap-1 ${a.evidenceHash ? 'text-status-success' : 'text-txt-muted'}`}>
+                              <i className={`ti ${a.evidenceHash ? 'ti-lock' : 'ti-clock'} text-xs`} />
+                              <span>{a.evidenceHash ? 'SHA-256 Verified' : 'Pending Hash'}</span>
                             </span>
                           </div>
-                          <div className="p-2.5">
+                          <div className="p-2.5 min-w-0">
                             <span className="text-[9.5px] text-txt-muted block uppercase">Inference Engine</span>
-                            <span className="font-bold text-primary">YOLOv8 Edge TRT</span>
+                            <span className="font-bold text-primary truncate block">{a.provenance === 'simulation' ? 'Simulation Fixture' : `YOLOv8 ${a.modelVersion || 'Edge'}`}</span>
                           </div>
                         </div>
                       </div>
-                    )}
+                      );
+                    })()}
                   </div>
                 </div>
               );

@@ -36,7 +36,7 @@ class ModelRegistry:
         self.version = "8.2.0"
         self.device = "CPU"
         self.classes = DEFAULT_CLASSES
-        self.model_path = os.getenv("IBVAP_MODEL_PATH", None)
+        self.model_path = (os.getenv("IBVAP_DETECTOR_MODEL_PATH") or os.getenv("IBVAP_MODEL_PATH") or "").strip() or None
         if not self.model_path:
             candidate_paths = [
                 os.path.join(os.path.dirname(__file__), "..", "yolo_weights.onnx"),
@@ -70,17 +70,18 @@ class ModelRegistry:
         self._initialize()
 
     def _initialize(self):
-        if self.model_path and os.path.exists(self.model_path):
+        if self.model_path and os.path.isfile(self.model_path) and os.path.getsize(self.model_path) > 0:
             try:
-                import onnxruntime as ort
-                ort.InferenceSession(self.model_path, providers=['CPUExecutionProvider'])
+                import importlib.util
+                if importlib.util.find_spec("onnxruntime") is None and not hasattr(cv2, "dnn"):
+                    raise RuntimeError("Neither onnxruntime nor OpenCV DNN is available")
                 self.is_loaded = True
                 self.load_timestamp = time.time()
-                logger.info(f"[MODEL REGISTRY] Successfully loaded {self.model_name} v{self.version} from {self.model_path}")
+                logger.info(f"[MODEL REGISTRY] Registered {self.model_name} v{self.version} weights at {self.model_path}")
             except Exception as e:
                 self.last_error = str(e)
                 self.is_loaded = False
-                logger.warning(f"[MODEL REGISTRY] Failed to load model weights: {e}")
+                logger.warning(f"[MODEL REGISTRY] Failed to verify model weights: {e}")
         else:
             self.is_loaded = True if os.getenv("IBVAP_FIXTURE_MODE", "true").lower() == "true" else False
             self.load_timestamp = time.time()

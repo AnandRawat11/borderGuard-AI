@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useApp, TYPE_META } from '../../context/AppContext';
 import { getSceneSvg } from '../../services/mockScenes';
 import { api } from '../../services/api';
@@ -7,14 +7,19 @@ import { SpatialOverlay } from '../Spatial/MotionPrimitives';
 export const EvidenceModal: React.FC = () => {
   const { activeLightboxAlert, closeLightbox, markReviewed, cams, currentUser, showNotice } = useApp();
   const [recommendation, setRecommendation] = useState<any>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!activeLightboxAlert) return;
+    previousFocusRef.current = document.activeElement as HTMLElement | null;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') closeLightbox();
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      previousFocusRef.current?.focus?.();
+    };
   }, [activeLightboxAlert, closeLightbox]);
 
   useEffect(() => {

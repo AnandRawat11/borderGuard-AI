@@ -23,15 +23,20 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   onCancel,
 }) => {
   const confirmBtnRef = useRef<HTMLButtonElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
+    previousFocusRef.current = document.activeElement as HTMLElement | null;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onCancel();
     };
     window.addEventListener('keydown', handleKeyDown);
     confirmBtnRef.current?.focus();
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      previousFocusRef.current?.focus?.();
+    };
   }, [isOpen, onCancel]);
 
   if (!isOpen) return null;
@@ -77,9 +82,9 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
           <button
             ref={confirmBtnRef}
             onClick={onConfirm}
-            className={`px-4 py-2 rounded-[10px] text-xs font-bold text-white shadow-xs transition-colors cursor-pointer ${
+            className={`px-4 py-2 rounded-[10px] text-xs font-bold shadow-xs transition-colors cursor-pointer ${
               isDestructive
-                ? 'bg-status-danger hover:bg-red-700'
+                ? 'bg-red-600 hover:bg-red-700 text-white'
                 : 'brand-button'
             }`}
           >

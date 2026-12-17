@@ -6,12 +6,13 @@ import path from 'node:path';
 const root = path.resolve(process.cwd(), 'src');
 const readSource = relative => fs.readFileSync(path.join(root, relative), 'utf8');
 
-test('fence rule geometry helper supports tripwire and polygon evaluation', () => {
+test('fence rule geometry helper supports tripwire, polygon, and proximity evaluation', () => {
   const helper = readSource('utils/fenceRules.ts');
   assert.match(helper, /export function isPointInPolygon/);
   assert.match(helper, /export function segmentsIntersect/);
   assert.match(helper, /export function getPrimaryTripwireY/);
   assert.match(helper, /export function evaluateDetectionAgainstRules/);
+  assert.match(helper, /export function evaluateProximityToRules/);
 });
 
 test('CameraConfig integrates configurable fence rules and avoids fake RTSP placeholders', () => {
@@ -56,10 +57,14 @@ test('CamViewport and AppContext synchronize live detections with configured fen
   const grid = readSource('components/CameraGrid/CameraGrid.tsx');
   const dashboard = readSource('components/Dashboard/DashboardHome.tsx');
   assert.match(ctx, /evaluateDetectionAgainstRules/);
+  assert.match(ctx, /evaluateProximityToRules/);
+  assert.match(ctx, /targetCam\?\.isLocal/);
+  assert.doesNotMatch(ctx, /Critical Breach: Target penetrated inside protected perimeter boundary/);
   assert.match(ctx, /fenceRulesRef/);
   assert.match(ctx, /toggleFenceRule/);
   assert.match(ctx, /if \(target\?\.isLocal\)/);
   assert.match(viewport, /getPrimaryTripwireY/);
+  assert.match(viewport, /tripwireRules/);
   assert.match(viewport, /polygon_zone/);
   assert.doesNotMatch(viewport, /brand-button text-slate-950/);
   assert.doesNotMatch(grid, /gridTemplateColumns:\s*`repeat\(\$\{cols\}/);

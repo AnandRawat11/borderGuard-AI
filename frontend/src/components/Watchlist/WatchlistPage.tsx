@@ -10,7 +10,15 @@ const DEFAULT_SITE_ID = 'site-alpha';
 export const WatchlistPage: React.FC = () => {
   const { currentUser, showNotice, refreshWatchlist } = useApp();
   const siteId = currentUser?.siteIds?.find(id => id !== '*') || DEFAULT_SITE_ID;
-  const canManage = currentUser?.role === 'admin' || currentUser?.role === 'supervisor' || currentUser?.role === 'operator';
+  const canManage = Boolean(currentUser?.accessToken) && (currentUser?.role === 'admin' || currentUser?.role === 'supervisor' || currentUser?.role === 'operator');
+  const createdBlobUrlsRef = useRef<string[]>([]);
+
+  useEffect(() => {
+    return () => {
+      createdBlobUrlsRef.current.forEach(url => URL.revokeObjectURL(url));
+      createdBlobUrlsRef.current = [];
+    };
+  }, []);
 
   const [entries, setEntries] = useState<WatchlistEntry[]>([]);
   const [referenceOnly, setReferenceOnly] = useState(true);
@@ -46,9 +54,20 @@ export const WatchlistPage: React.FC = () => {
     setLoading(true);
     setError(null);
     try {
-      const response = await api.getWatchlist(siteId, currentUser?.accessToken);
+      const [response, statusRes] = await Promise.all([
+        api.getWatchlist(siteId, currentUser?.accessToken),
+        api.getWatchlistStatus(siteId, currentUser?.accessToken).catch(() => ({
+          siteId,
+          matcherAvailable: false,
+          matcherMode: 'reference_only',
+        })),
+      ]);
       setEntries(response.entries);
-      setReferenceOnly(response.referenceOnly || response.entries.some(entry => entry.referenceOnly));
+      if (statusRes.matcherAvailable) {
+        setReferenceOnly(false);
+      } else {
+        setReferenceOnly(response.referenceOnly || response.entries.some(entry => entry.referenceOnly));
+      }
     } catch (err: any) {
       setError(err?.message || 'Watchlist references could not be loaded.');
     } finally {
@@ -57,7 +76,8 @@ export const WatchlistPage: React.FC = () => {
   };
 
   useEffect(() => {
-    if (!currentUser?.accessToken && !currentUser?.role) {
+    if (!currentUser?.accessToken) {
+      setEntries([]);
       setLoading(false);
       return;
     }
@@ -79,6 +99,7 @@ export const WatchlistPage: React.FC = () => {
         currentUser?.accessToken,
       );
       const localPhotoUrl = URL.createObjectURL(photo);
+      createdBlobUrlsRef.current.push(localPhotoUrl);
       const withPhoto: WatchlistEntry = {
         ...created,
         photoUrl: created.photoUrl || localPhotoUrl,
@@ -126,9 +147,13 @@ export const WatchlistPage: React.FC = () => {
         title="Watchlist references"
       >
         <div ref={infoRef} className="relative flex items-center gap-2 shrink-0">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-primary-border bg-primary-surface/80 px-3 py-1 text-xs font-bold text-primary">
-            <span className="w-1.5 h-1.5 rounded-full bg-primary" />
-            <span>{referenceOnly ? 'Reference only — matching disabled' : 'Managed matcher active'}</span>
+          <span className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold ${
+            referenceOnly
+              ? 'border-primary-border bg-primary-surface/80 text-primary'
+              : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+          }`}>
+            <span className={`w-1.5 h-1.5 rounded-full ${referenceOnly ? 'bg-primary' : 'bg-emerald-500 animate-pulse'}`} />
+            <span>{referenceOnly ? 'Reference only — matching disabled' : 'Live watchlist matching active'}</span>
           </span>
           <button
             type="button"
@@ -147,11 +172,11 @@ export const WatchlistPage: React.FC = () => {
               className="ui-popover spatial-glass-overlay absolute left-0 sm:left-auto sm:right-0 top-full mt-2 w-80 max-w-[calc(100vw-2rem)] p-3.5 z-40 text-xs text-txt-secondary leading-relaxed"
             >
               <div className="font-bold text-txt-primary mb-1">
-                {referenceOnly ? 'Reference-only mode' : 'Managed matcher mode'}
+                {referenceOnly ? 'Reference-only mode' : 'Live watchlist face matching'}
               </div>
               {referenceOnly
                 ? 'Validates face presence, encrypts original bytes with AES-256-GCM, and stores SHA-256 metadata. Identity matching and confidence scoring remain disabled until a governed embedding provider is configured.'
-                : 'Configured identity provider active. Review provenance and confidence policy before operational use.'}
+                : 'Active watchlist references are encrypted at rest and automatically matched against live camera, webcam, and video feeds using YuNet + SFace embeddings. Matches trigger high-priority Watchlist alerts.'}
             </SpatialOverlay>
           )}
         </div>
@@ -253,8 +278,17 @@ export const WatchlistPage: React.FC = () => {
                       <h3 className="text-sm font-bold text-txt-primary truncate">{entry.name}</h3>
                       <span className="rounded-full bg-status-success-surface px-2 py-0.5 text-[11px] font-bold text-status-success">Active</span>
                     </div>
-                    <p className="text-xs text-txt-muted mt-0.5">{entry.faceCount || 1} face detected · {entry.matcherMode || 'reference_only'}</p>
-                    <p className="font-mono text-[11px] text-txt-muted mt-0.5 truncate" title={entry.sha256 || undefined}>SHA-256: {entry.sha256?.slice(0, 20) || 'stored securely'}…</p>
+                    {(() => {
+                      const faces = entry.faceCount ?? 1;
+                      return (
+                        <p className="text-xs text-txt-muted mt-0.5">
+                          {faces} {faces === 1 ? 'face' : 'faces'} detected · {referenceOnly ? (entry.matcherMode || 'reference_only') : 'Live face matching active'}
+                        </p>
+                      );
+                    })()}
+                    <p className="font-mono text-[11px] text-txt-muted mt-0.5 truncate" title={entry.sha256 || undefined}>
+                      SHA-256: {entry.sha256 ? (entry.sha256.length > 20 ? `${entry.sha256.slice(0, 20)}…` : entry.sha256) : 'stored securely'}
+                    </p>
                   </div>
                 </div>
                 <button onClick={() => void deactivate(entry)} className="self-start md:self-center rounded-[10px] border border-status-danger-border bg-surface/75 px-3 py-1.5 text-xs font-semibold text-status-danger hover:bg-status-danger-surface">

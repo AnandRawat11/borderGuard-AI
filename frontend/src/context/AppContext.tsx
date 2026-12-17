@@ -3,7 +3,7 @@ import { Camera, Alert, PageId, DetectionBox, TypeMeta, AlertState, WatchlistEnt
 import { captureFrameWithBoxes } from '../services/evidenceCapture';
 import { api, UserAuth, MetricsResponse, ReadinessResponse } from '../services/api';
 import { soundService, VoiceLanguage } from '../services/soundService';
-import { evaluateDetectionAgainstRules } from '../utils/fenceRules';
+import { evaluateDetectionAgainstRules, evaluateProximityToRules } from '../utils/fenceRules';
 import {
   isWebcamCapable,
   DEFAULT_WEBCAM_CAMERA_ID,
@@ -75,6 +75,19 @@ const isSimulationAlert = (alert: Alert): boolean => (
   || String(alert.detail || '').toUpperCase().includes('[SIMULATION]')
 );
 
+const decodeJwtPayload = (token: string): Record<string, any> | null => {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return null;
+    const base64Url = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padLen = (4 - (base64Url.length % 4)) % 4;
+    const padded = base64Url + '='.repeat(padLen);
+    return JSON.parse(atob(padded));
+  } catch {
+    return null;
+  }
+};
+
 interface AppContextType {
   cams: Camera[];
   alerts: Alert[];
@@ -103,6 +116,7 @@ interface AppContextType {
   activeStreamRef: React.MutableRefObject<HTMLImageElement | HTMLVideoElement | null>;
   currentUser: UserAuth | null;
   streamUrls: Record<string, string>;
+  streamGrants: Record<string, string>;
   demoMode: boolean;
   backendConnected: boolean;
   apiAvailable: boolean;
@@ -175,6 +189,7 @@ interface AppContextType {
   removeCamera: (camId: string) => Promise<void>;
   localStreams: Record<string, MediaStream>;
   localVideoUrls: Record<string, string>;
+  getCameraPreviewUrl: (camId: string) => string | null;
   addLocalCameraFeed: (feed: { type: 'cam' | 'rtsp' | 'file'; name: string; stream?: MediaStream; url?: string; rtspUrl?: string }) => Camera;
   removeLocalCameraFeed: (camId: string) => void;
   clearLocalCameraFeeds: () => void;
@@ -190,11 +205,12 @@ export const DEMO_MODE = String((import.meta as any).env?.VITE_DEMO_MODE || '').
 const getInitialPage = (): PageId => {
   if (typeof window !== 'undefined') {
     const path = window.location.pathname.replace(/^\/|\/+$/g, '').toLowerCase();
-    const validPages: PageId[] = ['dashboard', 'monitor', 'camgrid', 'alerts', 'vault', 'analytics', 'models', 'cam-config', 'watchlist', 'features', 'contact', 'privacy', 'terms', 'ai-investigation', 'ai-briefing', 'dashboard-settings'];
+    const validPages: PageId[] = ['dashboard', 'monitor', 'camgrid', 'alerts', 'vault', 'analytics', 'models', 'cam-config', 'fence-config', 'watchlist', 'features', 'contact', 'privacy', 'terms', 'ai-investigation', 'ai-briefing', 'dashboard-settings'];
     if (path === 'overview') return 'dashboard';
     if (path === 'timeline') return 'analytics';
     if (path === 'cameras') return 'camgrid';
     if (path === 'vault') return 'alerts';
+    if (path === 'fence-config') return 'cam-config';
     if (validPages.includes(path as PageId)) return path as PageId;
   }
   return 'not-found';
@@ -208,6 +224,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const localStreamsRef = useRef<Record<string, MediaStream>>({});
   const localVideoUrlsRef = useRef<Record<string, string>>({});
   const [streamUrls, setStreamUrls] = useState<Record<string, string>>({});
+  const [streamGrants, setStreamGrants] = useState<Record<string, string>>({});
   const [wsGrant, setWsGrant] = useState<string | null>(null);
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [activeCamId, setActiveCamId] = useState<string>('cam-1');
@@ -338,8 +355,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const camsRef = useRef<Camera[]>(cams);
   const armedRef = useRef<boolean>(armed);
   const webcamActiveRef = useRef<boolean>(webcamActive);
+  const webcamStreamRef = useRef<MediaStream | null>(webcamStream);
+  const liveDetectionsRef = useRef<DetectionBox[]>(liveDetections);
+  const tacticalIntervalsRef = useRef<Set<number>>(new Set());
+  const streamIntervalsRef = useRef<WeakMap<MediaStream, number>>(new WeakMap());
+  const wasApiAvailableRef = useRef<boolean>(false);
+  const mountedRef = useRef<boolean>(true);
   const apiAvailableRef = useRef<boolean>(apiAvailable);
   const accessTokenRef = useRef<string | undefined>(currentUser?.accessToken);
+  const activeSiteIdRef = useRef<string>(currentUser?.siteIds?.find(id => id !== '*') || 'site-alpha');
   const cameraElementsRef = useRef<Map<string, Set<HTMLVideoElement | HTMLImageElement>>>(new Map());
   const bgElementsRef = useRef<Map<string, HTMLVideoElement>>(new Map());
   const roundRobinCursorRef = useRef<number>(0);
@@ -348,6 +372,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     activeCamIdRef.current = activeCamId;
     setLiveDetections(cameraDetectionsRef.current[activeCamId] || []);
   }, [activeCamId]);
+  useEffect(() => {
+    if (cams.length > 0 && !cams.some(c => c.id === activeCamId)) {
+      setActiveCamId(cams[0].id);
+    }
+  }, [cams, activeCamId]);
+  useEffect(() => {
+    liveDetectionsRef.current = liveDetections;
+  }, [liveDetections]);
+  useEffect(() => {
+    webcamStreamRef.current = webcamStream;
+  }, [webcamStream]);
+  useEffect(() => {
+    return () => {
+      mountedRef.current = false;
+      tacticalIntervalsRef.current.forEach(id => window.clearInterval(id));
+      tacticalIntervalsRef.current.clear();
+      webcamStreamRef.current?.getTracks().forEach(t => t.stop());
+      Object.values(localStreamsRef.current).forEach(s => s.getTracks().forEach(t => t.stop()));
+      Object.values(localVideoUrlsRef.current).forEach(u => URL.revokeObjectURL(u));
+    };
+  }, []);
   useEffect(() => {
     camsRef.current = cams;
     const validIds = new Set(cams.map(c => c.id));
@@ -376,7 +421,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [apiAvailable]);
   useEffect(() => {
     accessTokenRef.current = currentUser?.accessToken;
-  }, [currentUser?.accessToken]);
+    activeSiteIdRef.current = currentUser?.siteIds?.find(id => id !== '*') || 'site-alpha';
+  }, [currentUser?.accessToken, currentUser?.siteIds]);
 
   const registerCameraElement = useCallback((camId: string, el: HTMLVideoElement | HTMLImageElement | null) => {
     if (!camId) return;
@@ -401,6 +447,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     lastLoiterAt: number;
     lastBufferLoiterAt: number;
     lastBackendFallbackAt: number;
+    lastWatchlistCheckAt: number;
+    watchlistInFlight: boolean;
+    watchlistCooldowns: Map<string, number>;
+    activeWatchlistBoxes: Array<{ box: DetectionBox; expiresAt: number }>;
     intrusionLatched: boolean;
     crawlLatched: boolean;
     weaponLatched: boolean;
@@ -425,6 +475,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         lastLoiterAt: 0,
         lastBufferLoiterAt: 0,
         lastBackendFallbackAt: 0,
+        lastWatchlistCheckAt: 0,
+        watchlistInFlight: false,
+        watchlistCooldowns: new Map(),
+        activeWatchlistBoxes: [],
         intrusionLatched: false,
         crawlLatched: false,
         weaponLatched: false,
@@ -453,6 +507,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [fenceRules]);
 
   const refreshWatchlist = useCallback(async () => {
+    if (!currentUser?.accessToken) {
+      setWatchlistEntries([]);
+      watchlistEntriesRef.current = [];
+      return;
+    }
     try {
       const siteId = currentUser?.siteIds?.find(id => id !== '*') || 'site-alpha';
       const res = await api.getWatchlist(siteId, currentUser?.accessToken);
@@ -497,75 +556,71 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [cams]);
 
   // Synchronize with backend on mount or user change
-  useEffect(() => {
-    let mounted = true;
-    async function loadBackend() {
-      try {
-        let token = currentUser?.accessToken;
-        let isTokenExpired = false;
-        if (token) {
-          try {
-            const parts = token.split('.');
-            if (parts.length === 3) {
-              const payload = JSON.parse(atob(parts[1]));
-              if (payload.exp && Date.now() >= payload.exp * 1000 - 30000) {
-                isTokenExpired = true;
-              }
-            }
-          } catch {
-            isTokenExpired = true;
-          }
+  const loadBackend = useCallback(async () => {
+    try {
+      let token = accessTokenRef.current;
+      let isTokenExpired = false;
+      if (token) {
+        const payload = decodeJwtPayload(token);
+        if (!payload) {
+          isTokenExpired = true;
+        } else if (payload.exp && Date.now() >= payload.exp * 1000 - 30000) {
+          isTokenExpired = true;
         }
-
-        if (isTokenExpired) {
-          if (mounted) {
-            setCurrentUser(null);
-            localStorage.removeItem('ibvap_auth');
-          }
-          token = undefined;
-        }
-
-        const pingStart = performance.now();
-        const [camsRes, alertsRes, metricsRes, readyRes, fenceRulesRes] = await Promise.all([
-          api.getCameras(token).catch(() => null),
-          api.getAlerts(undefined, token).catch(() => null),
-          api.getMetrics(token).catch(() => null),
-          api.getReadiness().catch(() => null),
-          api.getFenceRules(undefined, token).catch(() => null)
-        ]);
-        if (!mounted) return;
-        setLatencyPingMs(Math.round(performance.now() - pingStart));
-        setApiAvailable(Boolean(camsRes || alertsRes || metricsRes || readyRes));
-        if (fenceRulesRes) {
-          setFenceRules(fenceRulesRes);
-          fenceRulesRef.current = fenceRulesRes;
-        }
-        if (camsRes) {
-          setCams(prev => {
-            const localOnly = prev.filter(c => c.isLocal);
-            const backendIds = new Set(camsRes.map(c => c.id));
-            const merged = [...camsRes, ...localOnly.filter(c => !backendIds.has(c.id))];
-            if (merged.length > 0) {
-              setActiveCamId(curr => merged.some(c => c.id === curr) ? curr : merged[0].id);
-            }
-            return merged;
-          });
-        }
-        if (alertsRes) {
-          setAlerts(DEMO_MODE ? alertsRes : alertsRes.filter(alert => !isSimulationAlert(alert)));
-        }
-        if (metricsRes) {
-          setMetrics(metricsRes);
-          setLastMetricsAt(Date.now());
-        }
-        if (readyRes) setReadiness(readyRes);
-      } catch (err) {
-        console.warn('Backend sync error (using local fallback):', err);
       }
+
+      if (isTokenExpired) {
+        if (mountedRef.current) {
+          setCurrentUser(null);
+          try {
+            localStorage.removeItem('ibvap_auth');
+          } catch {
+            // ignore
+          }
+        }
+        token = undefined;
+      }
+
+      const pingStart = performance.now();
+      const [camsRes, alertsRes, metricsRes, readyRes, fenceRulesRes] = await Promise.all([
+        api.getCameras(token).catch(() => null),
+        api.getAlerts(undefined, token).catch(() => null),
+        api.getMetrics(token).catch(() => null),
+        api.getReadiness().catch(() => null),
+        api.getFenceRules(undefined, token).catch(() => null)
+      ]);
+      if (!mountedRef.current) return;
+      setLatencyPingMs(Math.round(performance.now() - pingStart));
+      const nowAvailable = Boolean(camsRes || alertsRes || metricsRes || readyRes);
+      wasApiAvailableRef.current = nowAvailable;
+      setApiAvailable(nowAvailable);
+      if (fenceRulesRes) {
+        setFenceRules(fenceRulesRes);
+        fenceRulesRef.current = fenceRulesRes;
+      }
+      if (camsRes) {
+        setCams(prev => {
+          const localOnly = prev.filter(c => c.isLocal);
+          const backendIds = new Set(camsRes.map(c => c.id));
+          return [...camsRes, ...localOnly.filter(c => !backendIds.has(c.id))];
+        });
+      }
+      if (alertsRes) {
+        setAlerts(DEMO_MODE ? alertsRes : alertsRes.filter(alert => !isSimulationAlert(alert)));
+      }
+      if (metricsRes) {
+        setMetrics(metricsRes);
+        setLastMetricsAt(Date.now());
+      }
+      if (readyRes) setReadiness(readyRes);
+    } catch (err) {
+      console.warn('Backend sync error (using local fallback):', err);
     }
-    loadBackend();
-    return () => { mounted = false; };
-  }, [currentUser?.accessToken]);
+  }, []);
+
+  useEffect(() => {
+    void loadBackend();
+  }, [currentUser?.accessToken, loadBackend]);
 
   // Browser media elements and native WebSockets cannot set Authorization
   // headers. Refresh narrowly scoped grants before they expire instead of
@@ -578,6 +633,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!token || cams.length === 0) {
         if (!cancelled) {
           setStreamUrls({});
+          setStreamGrants({});
           setWsGrant(null);
         }
         return;
@@ -587,7 +643,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         Promise.all(cams.filter(cam => !cam.isLocal).map(async cam => {
           try {
             const result = await api.issueCameraMediaGrant(cam.id, token);
-            return [cam.id, api.getStreamUrl(cam.id, result.grant)] as const;
+            return [cam.id, result.grant, api.getStreamUrl(cam.id, result.grant)] as const;
           } catch {
             return null;
           }
@@ -596,7 +652,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ]);
 
       if (cancelled) return;
-      setStreamUrls(Object.fromEntries(cameraGrants.filter(Boolean) as Array<readonly [string, string]>));
+      const valid = cameraGrants.filter(Boolean) as Array<readonly [string, string, string]>;
+      setStreamGrants(Object.fromEntries(valid.map(([cid, g]) => [cid, g])));
+      setStreamUrls(Object.fromEntries(valid.map(([cid, , u]) => [cid, u])));
       setWsGrant(alertGrant?.grant || null);
     };
 
@@ -637,7 +695,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               });
 
               // Audible notification cue, voice warning & OS desktop notification
-              if (armed) {
+              if (armedRef.current) {
                 soundService.playAlertSound(incoming.sev);
                 soundService.speakAlertWarning({
                   type: incoming.type,
@@ -671,7 +729,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               soundService.stopSiren();
             } else if (msg.event === 'telemetry_update' && msg.data) {
               const normalized = api.normalizeMetrics(msg.data);
-              setMetrics(normalized);
+              setMetrics(prev => {
+                if (!prev) return normalized;
+                const hasModelReg = normalized.modelRegistry && Object.keys(normalized.modelRegistry).length > 0;
+                return {
+                  ...prev,
+                  ...normalized,
+                  totalAlerts: (normalized.totalAlerts ?? 0) > 0 ? normalized.totalAlerts : prev.totalAlerts,
+                  openAlerts: (normalized as any).openAlerts ?? (prev as any).openAlerts,
+                  ackAlerts: (normalized as any).ackAlerts ?? (prev as any).ackAlerts,
+                  resolvedAlerts: (normalized as any).resolvedAlerts ?? (prev as any).resolvedAlerts,
+                  highSeverity: (normalized as any).highSeverity ?? (prev as any).highSeverity,
+                  alertsByType: (normalized as any).alertsByType ?? (prev as any).alertsByType,
+                  alertsBySeverity: (normalized as any).alertsBySeverity ?? (prev as any).alertsBySeverity,
+                  modelRegistry: hasModelReg ? normalized.modelRegistry : prev.modelRegistry,
+                };
+              });
               setLastMetricsAt(Date.now());
               const nextCamDets: Record<string, DetectionBox[]> = { ...cameraDetectionsRef.current };
               let changed = false;
@@ -808,10 +881,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ctx.stroke();
       };
 
-      const interval = setInterval(drawFrame, 40); // 25 FPS
-      const stream = (canvas as any).captureStream(25);
-      stream.getVideoTracks()[0].addEventListener('ended', () => {
-        clearInterval(interval);
+      const interval = window.setInterval(drawFrame, 40); // 25 FPS
+      tacticalIntervalsRef.current.add(interval);
+      const stream: MediaStream = (canvas as any).captureStream(25);
+      streamIntervalsRef.current.set(stream, interval);
+      stream.getVideoTracks()[0]?.addEventListener('ended', () => {
+        window.clearInterval(interval);
+        tacticalIntervalsRef.current.delete(interval);
       });
       return stream;
     } catch (e) {
@@ -830,9 +906,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
         audio: false
       });
-      if (webcamStream) {
-        webcamStream.getTracks().forEach(t => t.stop());
-      }
+      const stopStream = (s: MediaStream | null) => {
+        if (!s) return;
+        const iv = streamIntervalsRef.current.get(s);
+        if (iv !== undefined) {
+          window.clearInterval(iv);
+          tacticalIntervalsRef.current.delete(iv);
+          streamIntervalsRef.current.delete(s);
+        }
+        s.getTracks().forEach(t => t.stop());
+      };
+      stopStream(webcamStream);
       setWebcamStream(stream);
       setWebcamActive(true);
       setIsHardwareWebcam(true);
@@ -868,6 +952,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const stopWebcam = () => {
     if (webcamStream) {
+      const iv = streamIntervalsRef.current.get(webcamStream);
+      if (iv !== undefined) {
+        window.clearInterval(iv);
+        tacticalIntervalsRef.current.delete(iv);
+        streamIntervalsRef.current.delete(webcamStream);
+      }
       webcamStream.getTracks().forEach(t => t.stop());
     }
     setWebcamStream(null);
@@ -1023,6 +1113,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   // Sync per-camera fence breach states into overall alarm indicators
+  const getCameraPreviewUrl = (camId: string): string | null => {
+    const el = resolveCameraElement(camId);
+    if (!el) return null;
+    try {
+      const w = (el as HTMLVideoElement).videoWidth || (el as HTMLImageElement).naturalWidth || 640;
+      const h = (el as HTMLVideoElement).videoHeight || (el as HTMLImageElement).naturalHeight || 360;
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.min(w, 640);
+      canvas.height = Math.round((canvas.width / Math.max(w, 1)) * h) || 360;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(el, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL('image/jpeg', 0.8);
+    } catch {
+      return null;
+    }
+  };
+
   const syncCameraFenceState = (camId: string, nextStatus: 'clear' | 'near_warning' | 'breach') => {
     if (cameraFenceStatusRef.current[camId] === nextStatus) return;
     const updatedMap = { ...cameraFenceStatusRef.current, [camId]: nextStatus };
@@ -1285,17 +1393,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               label,
               watch: isCandidateWeapon,
               score: p.score,
-              class: targetClass
+              class: targetClass,
+              trackId: personTrackId || undefined,
             });
           }
 
+          // Merge any active Watchlist face-match bounding boxes for this camera
+          const activeWlBoxes = camState.activeWatchlistBoxes.filter(entry => entry.expiresAt > nowMs);
+          camState.activeWatchlistBoxes = activeWlBoxes;
+          const combinedBoxes = activeWlBoxes.length > 0
+            ? [...boxes, ...activeWlBoxes.map(entry => entry.box)]
+            : boxes;
+
           cameraDetectionsRef.current = {
             ...cameraDetectionsRef.current,
-            [detectionCam.id]: boxes
+            [detectionCam.id]: combinedBoxes
           };
-          setCameraDetections(prev => ({ ...prev, [detectionCam.id]: boxes }));
+          setCameraDetections(prev => ({ ...prev, [detectionCam.id]: combinedBoxes }));
           if (detectionCam.id === activeCamIdRef.current) {
-            setLiveDetections(boxes);
+            setLiveDetections(combinedBoxes);
           }
 
           // FPS telemetry
@@ -1328,6 +1444,106 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
 
           const isSystemArmed = armedRef.current;
+
+          // 0. Live Watchlist Reference Face Matching (non-blocking, throttled per camera)
+          const hasActiveWatchlist = watchlistEntriesRef.current.some(e => e.active);
+          const hasFaceCandidate =
+            Boolean(pPerson) ||
+            boxes.length > 0 ||
+            isWebcamCapable(detectionCam) ||
+            Boolean(localVideoUrlsRef.current[detectionCam.id]);
+          if (
+            hasFaceCandidate &&
+            hasActiveWatchlist &&
+            apiAvailableRef.current &&
+            accessTokenRef.current &&
+            !camState.watchlistInFlight &&
+            (nowMs - camState.lastWatchlistCheckAt >= 1000)
+          ) {
+            camState.watchlistInFlight = true;
+            camState.lastWatchlistCheckAt = nowMs;
+            const probeTargetCam = detectionCam;
+            const probeSourceEl = sourceEl;
+            const probeBaseBoxes = [...boxes];
+            const probeOsd = { ...osdMeta };
+            const probeSiteId = activeSiteIdRef.current;
+            const probeToken = accessTokenRef.current;
+
+            offscreenCanvas.toBlob(
+              blob => {
+                if (!blob) {
+                  camState.watchlistInFlight = false;
+                  return;
+                }
+                const probeFile = new File([blob], `${probeTargetCam.id}_watchlist.jpg`, { type: 'image/jpeg' });
+                api
+                  .matchWatchlistFrame(probeFile, probeSiteId, probeToken)
+                  .then(res => {
+                    if (disposed || !res?.matches?.length) return;
+                    const matchedAt = Date.now();
+                    const matchedBoxes: Array<{ box: DetectionBox; expiresAt: number }> = res.matches.map(m => {
+                      const [nx1, ny1, nx2, ny2] = m.normalizedBox;
+                      return {
+                        expiresAt: matchedAt + 2000,
+                        box: {
+                          left: Math.max(0, nx1 * 100),
+                          top: Math.max(0, ny1 * 100),
+                          w: Math.max(4, (nx2 - nx1) * 100),
+                          h: Math.max(5, (ny2 - ny1) * 100),
+                          label: `MOST WANTED: ${m.label.toUpperCase()} (${m.confidence}%)`,
+                          subjectName: m.label,
+                          watch: true,
+                          score: m.confidence / 100,
+                          class: 'watchlist',
+                        },
+                      };
+                    });
+                    camState.activeWatchlistBoxes = matchedBoxes;
+                    const mergedWithWl = [...probeBaseBoxes, ...matchedBoxes.map(b => b.box)];
+                    cameraDetectionsRef.current = {
+                      ...cameraDetectionsRef.current,
+                      [probeTargetCam.id]: mergedWithWl,
+                    };
+                    setCameraDetections(prev => ({ ...prev, [probeTargetCam.id]: mergedWithWl }));
+                    if (probeTargetCam.id === activeCamIdRef.current) {
+                      setLiveDetections(mergedWithWl);
+                    }
+
+                    if (!armedRef.current) return;
+                    for (const match of res.matches) {
+                      const lastAlertAt = camState.watchlistCooldowns.get(match.entryId) || 0;
+                      if (matchedAt - lastAlertAt < ALERT_COOLDOWN_MS) continue;
+                      camState.watchlistCooldowns.set(match.entryId, matchedAt);
+                      const snap = captureFrameWithBoxes(probeSourceEl, mergedWithWl, probeOsd);
+                      const wlAlert = mkAlert(
+                        'watchlist',
+                        probeTargetCam.id,
+                        0,
+                        `Watchlist Match: ${match.label} identified on ${probeTargetCam.name} (${match.confidence}% match)`,
+                        false,
+                        snap,
+                        match.confidence,
+                        'detector',
+                        probeTargetCam,
+                        match.entryId,
+                        'verified_ai',
+                        1
+                      );
+                      wlAlert.sev = 'high';
+                      addAlertRef.current(wlAlert);
+                    }
+                  })
+                  .catch(() => {
+                    // Silent non-blocking failure so object detection loop remains unaffected
+                  })
+                  .finally(() => {
+                    camState.watchlistInFlight = false;
+                  });
+              },
+              'image/jpeg',
+              0.78
+            );
+          }
 
           // 1. Temporal Weapon Verification (isolated per camera)
           const supportingWeaponHits = camState.weaponHistory.filter(w => w.score >= 0.35);
@@ -1363,7 +1579,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 new Date()
               );
               newAlert.sev = 'high';
-              addAlert(newAlert);
+              addAlertRef.current(newAlert);
 
               camState.fenceStatus = 'breach';
               syncCameraFenceState(detectionCam.id, 'breach');
@@ -1386,26 +1602,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (camActiveRules.length > 0 && boxes.length > 0) {
               let highestMatched: FenceRule | null = null;
               let matchedBox: DetectionBox | null = null;
+              let nearMatched: FenceRule | null = null;
+              let nearBox: DetectionBox | null = null;
               const nextCentroids = new Map<string, [number, number]>();
 
               for (let bi = 0; bi < boxes.length; bi++) {
                 const b = boxes[bi];
-                const trackKey = b.class === 'person' && activePersonTrackId
-                  ? `${detectionCam.id}:person:${activePersonTrackId}`
+                const boxTrackId = b.trackId || activePersonTrackId;
+                const trackKey = boxTrackId
+                  ? `${detectionCam.id}:${b.class}:${boxTrackId}`
                   : `${detectionCam.id}:${b.class}:${bi}`;
                 const currCentroid: [number, number] = [b.left + b.w / 2, b.top + b.h / 2];
-                const prevCentroid = camState.prevCentroids.get(trackKey) || null;
+                const rawPrev = camState.prevCentroids.get(trackKey) || null;
+                const prevCentroid = rawPrev && Math.hypot(currCentroid[0] - rawPrev[0], currCentroid[1] - rawPrev[1]) <= 40 ? rawPrev : null;
                 nextCentroids.set(trackKey, currCentroid);
 
+                const geomBox = { left: b.left, top: b.top, w: b.w, h: b.h, className: b.class || 'object', score: b.score ?? 0.5 };
                 const hit = evaluateDetectionAgainstRules(
                   detectionCam.id,
-                  { left: b.left, top: b.top, w: b.w, h: b.h, className: b.class || 'object', score: b.score ?? 0.5 },
+                  geomBox,
                   prevCentroid,
                   camActiveRules
                 );
                 if (hit && (!highestMatched || (hit.severity === 'high' && highestMatched.severity !== 'high'))) {
                   highestMatched = hit;
                   matchedBox = b;
+                } else if (!hit && !nearMatched) {
+                  const near = evaluateProximityToRules(detectionCam.id, geomBox, camActiveRules);
+                  if (near) {
+                    nearMatched = near;
+                    nearBox = b;
+                  }
                 }
               }
               camState.prevCentroids = nextCentroids;
@@ -1423,175 +1650,67 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   camState.ruleCooldowns.set(latchKey, nowTime);
                   const snap = captureFrameWithBoxes(sourceEl, boxes, osdMeta);
                   const alertType = highestMatched.ruleType === 'loiter_zone' ? 'loiter' : 'intrusion';
+                  const matchedTrackId = matchedBox.trackId || activePersonTrackId || '#R-101';
                   const newAlert = mkAlert(
                     alertType,
                     detectionCam.id,
                     0,
-                    `Rule Triggered [${highestMatched.name}]: ${(matchedBox.class || 'TARGET').toUpperCase()} detected in ${highestMatched.ruleType.replace('_', ' ')} (${activePersonTrackId || 'Track'})`,
+                    `Rule Triggered [${highestMatched.name}]: ${(matchedBox.class || 'TARGET').toUpperCase()} detected in ${highestMatched.ruleType.replace('_', ' ')} (${matchedTrackId})`,
                     false,
                     snap,
                     Math.round((matchedBox.score || 0.75) * 100),
                     'detector',
                     detectionCam,
-                    activePersonTrackId || '#R-101',
+                    matchedTrackId,
                     'verified_ai',
                     1
                   );
                   newAlert.sev = highestMatched.severity;
                   newAlert.ruleId = highestMatched.id;
-                  addAlert(newAlert);
+                  addAlertRef.current(newAlert);
                 }
-              } else {
-                camActiveRules.forEach(r => camState.ruleLatches.delete(`${detectionCam.id}:${r.id}`));
-                if (nowTime - camState.lastIntrusionAt > 2000) {
-                  camState.fenceStatus = 'clear';
-                  syncCameraFenceState(detectionCam.id, 'clear');
-                }
-              }
-            } else if (pPerson) {
-              const bottomY = pPerson.top + pPerson.h;
-              const personAspect = pPerson.w / Math.max(pPerson.h, 1);
-
-              // A) INSIDE THE FENCE (BREACH / INTRUSION) — bottomY >= 72%
-              if (bottomY >= 72) {
-                camState.fenceStatus = 'breach';
-                syncCameraFenceState(detectionCam.id, 'breach');
-                camState.bufferTracker.firstSeen = null;
-                camState.bufferTracker.alerted = false;
-
-                if (!camState.intrusionLatched && (nowTime - camState.lastIntrusionAt > ALERT_COOLDOWN_MS) && isSystemArmed) {
-                  camState.intrusionLatched = true;
-                  camState.lastIntrusionAt = nowTime;
-                  const snap = captureFrameWithBoxes(sourceEl, boxes, osdMeta);
-                  const newAlert = mkAlert(
-                    'intrusion',
-                    detectionCam.id,
-                    0,
-                    `Critical Breach: Target penetrated inside protected perimeter boundary (${activePersonTrackId || 'Track'})`,
-                    false,
-                    snap,
-                    Math.round(pPerson.score * 100),
-                    'detector',
-                    detectionCam,
-                    activePersonTrackId || '#101',
-                    'verified_ai',
-                    1
-                  );
-                  newAlert.sev = 'high';
-                  addAlert(newAlert);
-                }
-              }
-              // B) NEAR THE FENCE (WARNING BUFFER ZONE: 52% <= bottomY < 72%)
-              else if (bottomY >= 52) {
+              } else if (nearMatched && nearBox) {
+                const nearLatchKey = `${detectionCam.id}:${nearMatched.id}:near`;
+                const cooldownMs = Math.max(5, nearMatched.cooldownSeconds || 30) * 1000;
+                const lastRuleTime = camState.ruleCooldowns.get(nearLatchKey) || 0;
                 camState.fenceStatus = 'near_warning';
                 syncCameraFenceState(detectionCam.id, 'near_warning');
 
-                if (bottomY < 68) {
-                  camState.intrusionLatched = false;
-                }
-
-                // Check 1: Suspicious Crawling / Crouching infiltration posture
-                const isCrawling = personAspect > 0.72 || (pPerson.h < 26 && bottomY > 58);
-                if (isCrawling && !camState.crawlLatched && (nowTime - camState.lastIntrusionAt > ALERT_COOLDOWN_MS) && isSystemArmed) {
-                  camState.crawlLatched = true;
-                  camState.lastIntrusionAt = nowTime;
+                if (!camState.ruleLatches.has(nearLatchKey) && (nowTime - lastRuleTime > cooldownMs) && isSystemArmed) {
+                  camState.ruleLatches.add(nearLatchKey);
+                  camState.ruleCooldowns.set(nearLatchKey, nowTime);
                   const snap = captureFrameWithBoxes(sourceEl, boxes, osdMeta);
+                  const matchedTrackId = nearBox.trackId || activePersonTrackId || '#R-101';
                   const newAlert = mkAlert(
                     'intrusion',
                     detectionCam.id,
                     0,
-                    `Suspicious Infiltration: Low-profile crawling/crouching motion near virtual fence (${activePersonTrackId || 'Track'})`,
+                    `Fence Proximity Warning [${nearMatched.name}]: ${(nearBox.class || 'TARGET').toUpperCase()} approaching perimeter fence (${matchedTrackId})`,
                     false,
                     snap,
-                    Math.round(pPerson.score * 100),
+                    Math.round((nearBox.score || 0.75) * 100),
                     'detector',
                     detectionCam,
-                    activePersonTrackId || '#101',
-                    'verified_ai',
-                    1
-                  );
-                  newAlert.sev = 'high';
-                  addAlert(newAlert);
-                }
-
-                // Check 2: Suspicious lingering / prowling near fence (> 2.5 seconds)
-                const bt = camState.bufferTracker;
-                if (!bt.firstSeen) {
-                  bt.firstSeen = nowTime;
-                  bt.alerted = false;
-                } else if (nowTime - bt.firstSeen >= 2500 && !bt.alerted && (nowTime - camState.lastBufferLoiterAt > ALERT_COOLDOWN_MS) && isSystemArmed) {
-                  bt.alerted = true;
-                  camState.lastBufferLoiterAt = nowTime;
-                  const snap = captureFrameWithBoxes(sourceEl, boxes, osdMeta);
-                  const newAlert = mkAlert(
-                    'loiter',
-                    detectionCam.id,
-                    0,
-                    `Suspicious Activity: Subject lingering/prowling near virtual fence buffer zone (${activePersonTrackId || 'Track'})`,
-                    false,
-                    snap,
-                    Math.round(pPerson.score * 100),
-                    'detector',
-                    detectionCam,
-                    activePersonTrackId || '#101',
+                    matchedTrackId,
                     'verified_ai',
                     1
                   );
                   newAlert.sev = 'med';
-                  addAlert(newAlert);
+                  newAlert.ruleId = nearMatched.id;
+                  addAlertRef.current(newAlert);
                 }
-              }
-              // C) OUTSIDE AND FAR FROM FENCE
-              else {
-                camState.intrusionLatched = false;
-                camState.crawlLatched = false;
-                camState.bufferTracker.firstSeen = null;
-                camState.bufferTracker.alerted = false;
+              } else {
+                camActiveRules.forEach(r => {
+                  camState.ruleLatches.delete(`${detectionCam.id}:${r.id}`);
+                  camState.ruleLatches.delete(`${detectionCam.id}:${r.id}:near`);
+                });
                 if (nowTime - camState.lastIntrusionAt > 2000) {
                   camState.fenceStatus = 'clear';
                   syncCameraFenceState(detectionCam.id, 'clear');
                 }
               }
-
-              // 3. Stationary Loitering Check (> 4 seconds anywhere in frame)
-              const cx = pPerson.left + pPerson.w / 2;
-              const cy = pPerson.top + pPerson.h / 2;
-              const lt = camState.loiterTracker;
-              const curTime = Date.now();
-              lt.lastSeen = curTime;
-
-              if (!lt.firstSeen || !lt.center) {
-                lt.firstSeen = curTime;
-                lt.center = { cx, cy };
-                lt.alerted = false;
-              } else {
-                const dist = Math.hypot(cx - lt.center.cx, cy - lt.center.cy);
-                if (dist < 15) {
-                  if (curTime - lt.firstSeen >= 4000 && !lt.alerted && (curTime - camState.lastLoiterAt > ALERT_COOLDOWN_MS) && isSystemArmed) {
-                    lt.alerted = true;
-                    camState.lastLoiterAt = curTime;
-                    const snap = captureFrameWithBoxes(sourceEl, boxes, osdMeta);
-                    const newAlert = mkAlert(
-                      'loiter',
-                      detectionCam.id,
-                      0,
-                      `Individual stationary 4s+ in ${detectionCam.name.split('·')[0].trim()} perimeter (Live AI Loiter)`,
-                      false,
-                      snap,
-                      Math.round(pPerson.score * 100),
-                      'detector',
-                      detectionCam
-                    );
-                    addAlert(newAlert);
-                  }
-                } else {
-                  lt.firstSeen = curTime;
-                  lt.center = { cx, cy };
-                  lt.alerted = false;
-                }
-              }
             } else {
-              // Reset per-camera latches when targets leave this camera
+              // No fence rules configured on this camera (or no targets): keep perimeter clear unless a weapon alert is active.
               camState.intrusionLatched = false;
               camState.crawlLatched = false;
               camState.bufferTracker.firstSeen = null;
@@ -1639,9 +1758,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const sel = demoWeapons[demoWeaponCountRef.current % demoWeapons.length];
     demoWeaponCountRef.current++;
 
+    const currentBoxes = liveDetectionsRef.current;
     let boxes: DetectionBox[] = [];
-    if (liveDetections.length > 0) {
-      boxes = liveDetections.map(b => ({ ...b }));
+    if (currentBoxes.length > 0) {
+      boxes = currentBoxes.map(b => ({ ...b }));
       boxes.push({
         left: 44,
         top: 38,
@@ -1688,31 +1808,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       targetCam
     );
     newAlert.sev = 'high';
-    addAlert(newAlert);
+    addAlertRef.current(newAlert);
 
     // Switch view to monitor the camera used for the demo
     goToPage('monitor');
     setActiveCamId(targetCam.id);
 
-    // Visual breach flash
+    // Visual breach flash across banner and camera tiles
+    syncCameraFenceState(targetCam.id, 'breach');
     setIsFenceBreached(true);
-    setTimeout(() => {
+    window.setTimeout(() => {
       setIsFenceBreached(false);
+      syncCameraFenceState(targetCam.id, 'clear');
     }, 3500);
   };
+
+  const triggerWeaponDemoRef = useRef(triggerWeaponDemo);
+  triggerWeaponDemoRef.current = triggerWeaponDemo;
 
   // Keyboard shortcut listener for 'K' (Explicit Demo Event Injection)
   useEffect(() => {
     if (!DEMO_MODE) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.key === 'k' || e.key === 'K') && !['INPUT', 'TEXTAREA', 'SELECT'].includes((e.target as HTMLElement).tagName)) {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
+      ) {
+        return;
+      }
+      if (e.key === 'k' || e.key === 'K') {
         showNotice('success', '[DEMO EVENT INJECTION] Synthetic weapon alert triggered via hotkey (K) for demonstration.');
-        triggerWeaponDemo();
+        triggerWeaponDemoRef.current();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [liveDetections]);
+  }, []);
 
   // Periodic simulation is an explicit demo-only feature. An offline API must
   // result in an honest empty state in normal operation.
@@ -1744,26 +1876,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [armed, cams, apiAvailable, isCamWebcamActive]);
 
   useEffect(() => {
-    if (!currentUser?.accessToken) return;
+    if (!currentUser?.accessToken && !DEMO_MODE) return;
     const interval = setInterval(() => {
       const pingStart = performance.now();
       api.getReadiness().then(res => {
         setReadiness(res);
         setLatencyPingMs(Math.round(performance.now() - pingStart));
+        const recovering = !wasApiAvailableRef.current;
+        wasApiAvailableRef.current = true;
         setApiAvailable(true);
+        if (recovering) {
+          void loadBackend();
+        }
       }).catch(() => {
+        wasApiAvailableRef.current = false;
+        setApiAvailable(false);
         setLatencyPingMs(null);
       });
-      api.getMetrics(currentUser.accessToken).then(res => {
-        setMetrics(res);
-        setLastMetricsAt(Date.now());
-        setApiAvailable(true);
-      }).catch(() => {
-        // Retain last valid metrics on transient failure
-      });
+      if (currentUser?.accessToken || DEMO_MODE) {
+        api.getMetrics(currentUser?.accessToken).then(res => {
+          setMetrics(res);
+          setLastMetricsAt(Date.now());
+          const recovering = !wasApiAvailableRef.current;
+          wasApiAvailableRef.current = true;
+          setApiAvailable(true);
+          if (recovering) {
+            void loadBackend();
+          }
+        }).catch(() => {
+          // Retain last valid metrics on transient failure
+        });
+      }
     }, 5000);
     return () => clearInterval(interval);
-  }, [currentUser?.accessToken]);
+  }, [currentUser?.accessToken, loadBackend]);
 
   const toggleArmed = () => setArmed(prev => !prev);
   const selectCam = (id: string) => {
@@ -1771,7 +1917,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setLiveDetections(cameraDetectionsRef.current[id] || []);
   };
   const goToPage = (page: PageId) => {
-    const resolvedPage: PageId = page === 'vault' ? 'alerts' : page;
+    const resolvedPage: PageId = page === 'vault' ? 'alerts' : page === 'fence-config' ? 'cam-config' : page;
     setCurrentPage(resolvedPage);
     setMobileMenuOpen(false);
     if (typeof window !== 'undefined') {
@@ -1788,14 +1934,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const updateAlertState = (id: string, state: AlertState, assignedTo?: string, note?: string) => {
     const isReviewed = state === 'acknowledged' || state === 'resolved' || state === 'false_positive';
-    setAlerts(prev => prev.map(a => a.id === id ? {
-      ...a,
-      state,
-      reviewed: isReviewed,
-      assignedTo: assignedTo !== undefined ? assignedTo : a.assignedTo,
-      resolutionNote: note !== undefined ? note : a.resolutionNote,
-      resolvedAt: (state === 'resolved' || state === 'false_positive') ? new Date() : a.resolvedAt
-    } : a));
+    let prevAlertSnapshot: Alert | undefined;
+    const prevLightboxSnapshot = activeLightboxAlert?.id === id ? activeLightboxAlert : null;
+    const prevDismissedId = dismissedCriticalId;
+
+    setAlerts(prev => prev.map(a => {
+      if (a.id !== id) return a;
+      prevAlertSnapshot = a;
+      return {
+        ...a,
+        state,
+        reviewed: isReviewed,
+        assignedTo: assignedTo !== undefined ? assignedTo : a.assignedTo,
+        resolutionNote: note !== undefined ? note : a.resolutionNote,
+        resolvedAt: (state === 'resolved' || state === 'false_positive') ? new Date() : a.resolvedAt
+      };
+    }));
 
     if (activeLightboxAlert && activeLightboxAlert.id === id) {
       setActiveLightboxAlert(prev => prev ? {
@@ -1826,11 +1980,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       reviewed: isReviewed,
       assignedTo,
       resolutionNote: note
-    }, currentUser?.accessToken).then(() => {
+    }, accessTokenRef.current).then(() => {
       showNotice('success', `Alert ${id} updated to ${state}.`);
     }).catch(err => {
       console.warn('Backend updateAlert error:', err.message);
-      showNotice('error', 'Alert updated locally, but backend sync failed.');
+      if (!(DEMO_MODE && !apiAvailableRef.current)) {
+        if (prevAlertSnapshot) {
+          const rollback = prevAlertSnapshot;
+          setAlerts(prev => prev.map(a => a.id === id ? rollback : a));
+        }
+        if (prevLightboxSnapshot) {
+          setActiveLightboxAlert(prevLightboxSnapshot);
+        }
+        setDismissedCriticalId(prevDismissedId);
+        showNotice('error', `Failed to update alert ${id}: ${err.message}`);
+      } else {
+        showNotice('error', 'Alert updated locally (offline demo mode).');
+      }
     });
   };
 
@@ -1852,7 +2018,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setAlerts(prev => [alert, ...prev]);
 
     // Audible alarm, voice warning & desktop notification
-    if (armed) {
+    if (armedRef.current) {
       soundService.playAlertSound(alert.sev);
       soundService.speakAlertWarning({
         type: alert.type,
@@ -1870,7 +2036,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     // Persist to backend database & append to SHA-256 hash-chain ledger
-    api.createAlert(alert, currentUser?.accessToken).then(saved => {
+    api.createAlert(alert, accessTokenRef.current).then(saved => {
       setAlerts(prev => {
         const wsAlreadyArrived = prev.some(a => a.id === saved.id);
         if (wsAlreadyArrived) {
@@ -1883,6 +2049,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       showNotice('error', 'Alert shown locally, but backend persistence failed.');
     });
   };
+
+  const addAlertRef = useRef(addAlert);
+  addAlertRef.current = addAlert;
 
   const escalateAlert = async (id: string, target: string, notes?: string, deadlineMinutes: number = 5) => {
     setAlerts(prev => prev.map(a => a.id === id ? {
@@ -2014,6 +2183,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (currentUser?.accessToken) {
         try {
           const result = await api.issueCameraMediaGrant(newCam.id, currentUser.accessToken);
+          setStreamGrants(prev => ({
+            ...prev,
+            [newCam.id]: result.grant
+          }));
           setStreamUrls(prev => ({
             ...prev,
             [newCam.id]: api.getStreamUrl(newCam.id, result.grant)
@@ -2072,14 +2245,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (feed.type === 'cam' && feed.stream) {
       localStreamsRef.current = { ...localStreamsRef.current, [id]: feed.stream };
       setLocalStreams(localStreamsRef.current);
-      setWebcamStream(feed.stream);
       setWebcamActive(true);
-      setIsHardwareWebcam(true);
       setWebcamError(null);
-      if (videoRef.current) {
-        videoRef.current.srcObject = feed.stream;
-        videoRef.current.play().catch(() => {});
-      }
     } else if (feed.type === 'file' && feed.url) {
       localVideoUrlsRef.current = { ...localVideoUrlsRef.current, [id]: feed.url };
       setLocalVideoUrls(localVideoUrlsRef.current);
@@ -2093,6 +2260,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const removeLocalCameraFeed = (camId: string) => {
     const stream = localStreamsRef.current[camId];
     if (stream) {
+      const iv = streamIntervalsRef.current.get(stream);
+      if (iv !== undefined) {
+        window.clearInterval(iv);
+        tacticalIntervalsRef.current.delete(iv);
+        streamIntervalsRef.current.delete(stream);
+      }
       stream.getTracks().forEach(t => t.stop());
       const nextStreams = { ...localStreamsRef.current };
       delete nextStreams[camId];
@@ -2111,25 +2284,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       localVideoUrlsRef.current = nextUrls;
       setLocalVideoUrls(nextUrls);
     }
-    setCams(prev => {
-      const remaining = prev.filter(c => c.id !== camId);
-      setActiveCamId(curr => (curr === camId ? (remaining[0]?.id || 'cam-1') : curr));
-      return remaining;
-    });
+    const remaining = cams.filter(c => c.id !== camId);
+    setCams(remaining);
+    if (activeCamId === camId && remaining.length > 0) {
+      setActiveCamId(remaining[0].id);
+    }
   };
 
   const clearLocalCameraFeeds = () => {
-    Object.values(localStreamsRef.current).forEach(s => s.getTracks().forEach(t => t.stop()));
+    Object.values(localStreamsRef.current).forEach(s => {
+      const iv = streamIntervalsRef.current.get(s);
+      if (iv !== undefined) {
+        window.clearInterval(iv);
+        tacticalIntervalsRef.current.delete(iv);
+        streamIntervalsRef.current.delete(s);
+      }
+      s.getTracks().forEach(t => t.stop());
+    });
     Object.values(localVideoUrlsRef.current).forEach(u => URL.revokeObjectURL(u));
     localStreamsRef.current = {};
     localVideoUrlsRef.current = {};
     setLocalStreams({});
     setLocalVideoUrls({});
-    setCams(prev => {
-      const remaining = prev.filter(c => !c.isLocal);
-      setActiveCamId(curr => (remaining.some(c => c.id === curr) ? curr : (remaining[0]?.id || 'cam-1')));
-      return remaining;
-    });
+    const remaining = cams.filter(c => !c.isLocal);
+    setCams(remaining);
+    if (!remaining.some(c => c.id === activeCamId) && remaining.length > 0) {
+      setActiveCamId(remaining[0].id);
+    }
   };
 
   const removeCamera = async (camId: string): Promise<void> => {
@@ -2141,12 +2322,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     try {
       await api.deleteCamera(camId, currentUser?.accessToken);
-      setCams(prev => {
-        const remaining = prev.filter(c => c.id !== camId);
-        setActiveCamId(curr => (curr === camId ? (remaining[0]?.id || 'cam-1') : curr));
-        return remaining;
-      });
+      const remaining = cams.filter(c => c.id !== camId);
+      setCams(remaining);
+      if (activeCamId === camId && remaining.length > 0) {
+        setActiveCamId(remaining[0].id);
+      }
       setStreamUrls(prev => {
+        const copy = { ...prev };
+        delete copy[camId];
+        return copy;
+      });
+      setStreamGrants(prev => {
         const copy = { ...prev };
         delete copy[camId];
         return copy;
@@ -2175,6 +2361,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const createFenceRule = async (rule: Partial<FenceRule>): Promise<FenceRule> => {
+    const targetCam = camsRef.current.find(c => c.id === rule.cameraId);
+    if (targetCam?.isLocal) {
+      const localRule: FenceRule = {
+        id: `local-rule-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        siteId: rule.siteId || 'site-alpha',
+        cameraId: targetCam.id,
+        name: rule.name || 'Local Fence Rule',
+        ruleType: rule.ruleType || 'tripwire',
+        direction: rule.direction || 'bidirectional',
+        coordinates: rule.coordinates || [[10, 70], [90, 70]],
+        targetClasses: rule.targetClasses || ['person'],
+        severity: rule.severity || 'high',
+        enabled: rule.enabled !== false,
+        cooldownSeconds: rule.cooldownSeconds || 30,
+        createdAt: new Date().toISOString(),
+      };
+      setFenceRules(prev => {
+        const next = [...prev, localRule];
+        fenceRulesRef.current = next;
+        return next;
+      });
+      showNotice('success', `Virtual fence rule "${localRule.name}" activated on local feed.`);
+      return localRule;
+    }
+
     try {
       const created = await api.createFenceRule(rule, currentUser?.accessToken);
       setFenceRules(prev => {
@@ -2191,6 +2402,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const toggleFenceRule = async (ruleId: string): Promise<void> => {
+    if (ruleId.startsWith('local-rule-')) {
+      setFenceRules(prev => {
+        const next = prev.map(r => (r.id === ruleId ? { ...r, enabled: !r.enabled } : r));
+        fenceRulesRef.current = next;
+        const toggled = next.find(r => r.id === ruleId);
+        if (toggled) showNotice('success', `Rule "${toggled.name}" ${toggled.enabled ? 'enabled' : 'disabled'}.`);
+        return next;
+      });
+      return;
+    }
     const prevRules = [...fenceRules];
     try {
       const updated = await api.toggleFenceRule(ruleId, currentUser?.accessToken);
@@ -2209,6 +2430,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deleteFenceRule = async (ruleId: string): Promise<void> => {
+    if (ruleId.startsWith('local-rule-')) {
+      setFenceRules(prev => {
+        const next = prev.filter(r => r.id !== ruleId);
+        fenceRulesRef.current = next;
+        return next;
+      });
+      showNotice('success', 'Virtual fence rule deleted.');
+      return;
+    }
     try {
       await api.deleteFenceRule(ruleId, currentUser?.accessToken);
       setFenceRules(prev => {
@@ -2304,6 +2534,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         activeStreamRef,
         currentUser,
         streamUrls,
+        streamGrants,
         demoMode: DEMO_MODE,
         backendConnected,
         apiAvailable,
@@ -2376,6 +2607,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         removeCamera,
         localStreams,
         localVideoUrls,
+        getCameraPreviewUrl,
         addLocalCameraFeed,
         removeLocalCameraFeed,
         clearLocalCameraFeeds

@@ -6,6 +6,7 @@ import random
 import string
 import asyncio
 import os
+import hmac
 import hashlib
 import base64
 import logging
@@ -30,8 +31,8 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
-from .database import Base, engine, get_db, ensure_schema_compatibility
-from . import models, schemas, security, ledger, seed, video_stream, rule_engine, model_registry, backup_service, terrain_service, recommendation_service, feature_flags
+from .database import Base, engine, get_db, ensure_schema_compatibility, SessionLocal
+from . import models, schemas, security, ledger, seed, video_stream, rule_engine, model_registry, backup_service, terrain_service, recommendation_service, feature_flags, weapon_verifier, watchlist_matcher
 from .ws_manager import manager
 
 logger = logging.getLogger("ibvap.main")
@@ -52,17 +53,18 @@ app = FastAPI(
 # CORS configuration (FR-6.2). Production must explicitly configure origins;
 # a wildcard is only retained for an intentionally local development setup.
 _configured_origins = os.getenv("IBVAP_CORS_ORIGINS")
-if security.ENV == "production" and (
-    not _configured_origins or "*" in _configured_origins.split(",")
-):
-    raise RuntimeError(
-        "CRITICAL SECURITY ERROR: IBVAP_CORS_ORIGINS must contain explicit origins in production."
-    )
-ALLOWED_ORIGINS = [
+_parsed_origins = [
     "*" if origin.strip() == "*" else origin.strip().rstrip("/")
     for origin in (_configured_origins or "*").split(",")
     if origin.strip()
 ]
+if security.ENV == "production" and (
+    not _configured_origins or not _parsed_origins or "*" in _parsed_origins
+):
+    raise RuntimeError(
+        "CRITICAL SECURITY ERROR: IBVAP_CORS_ORIGINS must contain explicit origins in production."
+    )
+ALLOWED_ORIGINS = _parsed_origins
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
@@ -123,8 +125,7 @@ def get_watchlist_yolo_detector():
     global _yolo_watchlist_detector
     if _yolo_watchlist_detector is None:
         try:
-            from .yolo_detector import YOLODetector
-            _yolo_watchlist_detector = YOLODetector()
+            _yolo_watchlist_detector = video_stream.get_detector_instance()
         except Exception:
             pass
     return _yolo_watchlist_detector
@@ -210,6 +211,18 @@ def detect_reference_faces(image: np.ndarray) -> List[List[int]]:
                         except Exception:
                             pass
 
+    # Stage 0: YuNet neural face detector (handles angled/low-light portraits accurately)
+    try:
+        if watchlist_matcher.is_available():
+            yunet_faces = watchlist_matcher._detect_and_embed(image)
+            if yunet_faces:
+                return [
+                    [int(box[0] * w), int(box[1] * h), max(1, int((box[2] - box[0]) * w)), max(1, int((box[3] - box[1]) * h))]
+                    for box, _ in yunet_faces
+                ]
+    except Exception:
+        pass
+
     # Fallback 1: YOLO detector
     try:
         yolo = get_watchlist_yolo_detector()
@@ -218,27 +231,17 @@ def detect_reference_faces(image: np.ndarray) -> List[List[int]]:
                 detections = yolo.detect(rot_img)
                 for det in detections:
                     if det.get("class_name") in ("person", "face"):
-                        bx, by, bw, bh = det["box"]
+                        box_px = det.get("box_px")
+                        if isinstance(box_px, (list, tuple)) and len(box_px) == 4:
+                            bx, by, bw, bh = [float(v) for v in box_px]
+                        else:
+                            x1, y1, x2, y2 = [float(v) for v in det["box"]]
+                            bx, by, bw, bh = x1, y1, max(1.0, x2 - x1), max(1.0, y2 - y1)
                         face_w = int(bw * 0.6)
                         face_h = int(bh * 0.35)
                         face_x = int(bx + (bw - face_w) / 2)
                         face_y = int(by)
                         return [[max(0, face_x), max(0, face_y), min(w, face_w), min(h, face_h)]]
-    except Exception:
-        pass
-
-    # Fallback 2: Human skin-tone contour in selfie / portrait crops
-    try:
-        hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
-        skin_mask = cv2.inRange(hsv, np.array([0, 20, 35]), np.array([30, 230, 255]))
-        skin_ratio = float(np.sum(skin_mask > 0) / skin_mask.size)
-        if skin_ratio >= 0.08:
-            contours, _ = cv2.findContours(skin_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-            if contours:
-                largest = max(contours, key=cv2.contourArea)
-                if cv2.contourArea(largest) > (h * w * 0.04):
-                    cx, cy, cw, ch = cv2.boundingRect(largest)
-                    return [[int(cx), int(cy), int(cw), int(ch)]]
     except Exception:
         pass
 
@@ -535,6 +538,7 @@ def root(request: Request):
 
 @app.on_event("startup")
 async def on_startup():
+    rule_engine.set_main_event_loop(asyncio.get_running_loop())
     db = next(get_db())
     try:
         seed.run_seed(db)
@@ -567,8 +571,8 @@ async def on_startup():
     except Exception as init_err:
         logger.warning(f"Failed to auto-start RTSP camera workers on startup: {init_err}")
 
-    # Start deterministic capture worker only for active DB cameras (avoid burning CPU on deleted/absent fixtures)
-    if os.path.exists(fixture_path):
+    # Start deterministic capture worker only for active DB cameras in non-production environments
+    if is_dev_mode and os.path.exists(fixture_path):
         all_fixtures_mode = os.getenv("IBVAP_ALL_CAM_FIXTURES", "false").lower() == "true"
         demo_fixture_cams = ("cam-1", "cam-2") if all_fixtures_mode else ("cam-2",)
         for demo_cam_id in demo_fixture_cams:
@@ -585,25 +589,40 @@ async def on_startup():
         while True:
             await asyncio.sleep(0.5 if manager.active and video_stream.workers else 2.0)
             if manager.active and video_stream.workers:
-                worker_telemetry = {
-                    cam_id: {
-                        "fps": getattr(w, "fps", 0.0),
-                        "processed_frames": getattr(w, "processed_frames", 0),
-                        "inference_latency_ms": round(getattr(w, "inference_latency_ms", 0.0), 1),
+                camera_sites: Dict[str, str] = {}
+                tele_db = SessionLocal()
+                try:
+                    for cid, sid in tele_db.query(models.Camera.id, models.Camera.site_id).all():
+                        camera_sites[cid] = sid or "site-alpha"
+                except Exception:
+                    pass
+                finally:
+                    tele_db.close()
+
+                with video_stream._workers_lock:
+                    worker_items = list(video_stream.workers.items())
+                worker_telemetry = {}
+                for cam_id, w in worker_items:
+                    with w._state_lock:
+                        fps = w.fps
+                        processed_frames = w.processed_frames
+                        latency_ms = round(w.inference_latency_ms, 1)
+                    worker_telemetry[cam_id] = {
+                        "fps": fps,
+                        "processed_frames": processed_frames,
+                        "inference_latency_ms": latency_ms,
                         "queue": w.queue.get_stats() if hasattr(w, "queue") else {"capacity": 30, "depth": 0},
                         "last_error": getattr(w, "last_error", None),
                         "detector_error": getattr(w, "last_detector_error", None),
                         "detections": w.get_serialized_detections() if hasattr(w, "get_serialized_detections") else [],
                     }
-                    for cam_id, w in list(video_stream.workers.items())
-                }
                 payload = {
                     "timestamp": datetime.utcnow().isoformat(),
                     "active_ws_clients": len(manager.active),
-                    "camera_workers": len(video_stream.workers),
+                    "camera_workers": len(worker_items),
                     "worker_telemetry": worker_telemetry
                 }
-                await manager.broadcast_telemetry(payload)
+                await manager.broadcast_telemetry(payload, camera_sites=camera_sites)
 
     asyncio.create_task(periodic_telemetry_broadcast())
 
@@ -629,12 +648,12 @@ def alert_to_out(a: models.Alert) -> schemas.AlertOut:
         site_id=a.site_id or "site-alpha",
         type=a.type,
         sev=a.sev,
-        cam_id=a.cam_id,
+        cam_id=a.cam_id or "archived-camera",
         cam_name=a.cam_name,
         location=a.location,
         confidence=a.confidence or 85,
         track_id=a.track_id or "#100",
-        detail=security.decrypt_field(a.detail_enc) if a.detail_enc else "",
+        detail=(security.decrypt_field(a.detail_enc, "[ENCRYPTED DATA - UNABLE TO DECRYPT]") or "") if a.detail_enc else "",
         reviewed=a.reviewed,
         state=a.state or "open",
         disposition_code=a.disposition_code,
@@ -728,15 +747,24 @@ def ready(response: Response, db: Session = Depends(get_db)):
     FR-2.2 / V4-02: Truthful readiness reporting from ModelRegistry, DB query,
     and camera workers. Returns HTTP 503 if dependencies are degraded.
     """
+    online_cameras = 0
     try:
         db.query(models.Camera).count()
+        online_cameras = db.query(models.Camera).filter(models.Camera.online == True).count()
         db_ready = True
     except Exception:
         db_ready = False
 
-    model_ready = model_registry.registry.is_loaded
+    detector = video_stream.get_detector_instance()
+    model_ready = bool(
+        model_registry.registry.is_loaded
+        and (
+            detector.is_loaded
+            or (not detector.model_path and os.getenv("IBVAP_FIXTURE_MODE", "true").lower() == "true")
+        )
+    )
     active_streams = list(video_stream.generators.keys()) + list(video_stream.workers.keys())
-    is_ready = db_ready and model_ready and len(active_streams) > 0
+    is_ready = db_ready and model_ready and (len(active_streams) > 0 or online_cameras > 0)
 
     if not is_ready:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
@@ -762,8 +790,19 @@ def get_metrics(
     if site_id:
         security.validate_site_access(user_payload, site_id)
 
+    allowed_sites = user_payload.get("site_ids", ["*"])
+    cam_site_map = {
+        c.id: c.site_id
+        for c in db.query(models.Camera.id, models.Camera.site_id).all()
+    }
+
     queue_telemetry = {}
-    for cid, worker in video_stream.workers.items():
+    for cid, worker in list(video_stream.workers.items()):
+        worker_site = cam_site_map.get(cid, "site-alpha")
+        if "*" not in allowed_sites and worker_site not in allowed_sites:
+            continue
+        if site_id and worker_site != site_id:
+            continue
         queue_telemetry[cid] = {
             "fps": worker.fps,
             "processed_frames": worker.processed_frames,
@@ -773,6 +812,8 @@ def get_metrics(
         }
 
     alerts_query = db.query(models.Alert)
+    if "*" not in allowed_sites:
+        alerts_query = alerts_query.filter(models.Alert.site_id.in_(allowed_sites))
     if site_id:
         alerts_query = alerts_query.filter(models.Alert.site_id == site_id)
 
@@ -781,7 +822,7 @@ def get_metrics(
         "site_id": site_id or "all_sites",
         "total_alerts": alerts_query.count(),
         "active_ws_clients": len(manager.active),
-        "camera_workers": len(video_stream.workers),
+        "camera_workers": len(queue_telemetry),
         "model_registry": model_registry.registry.get_status(),
         "c2_telemetry": {
             "delivered_count": len(rule_engine.c2_delivery_log),
@@ -1388,6 +1429,55 @@ def list_watchlist_references(
     return [watchlist_entry_to_out(entry) for entry in entries]
 
 
+@app.get("/api/sites/{site_id}/watchlist/status")
+def get_watchlist_matcher_status(
+    site_id: str,
+    db: Session = Depends(get_db),
+    user_payload: Dict[str, Any] = Depends(security.require_role("operator")),
+):
+    """Report whether real-time YuNet + SFace watchlist matching is active for this site."""
+    _watchlist_site_guard(site_id, user_payload)
+    _ensure_feature_enabled(db, site_id, "watchlist_references")
+    available = watchlist_matcher.is_available()
+    return {
+        "siteId": site_id,
+        "matcherAvailable": available,
+        "matcherMode": "sface_local" if available else "reference_only",
+    }
+
+
+@app.post("/api/sites/{site_id}/watchlist/match")
+async def match_watchlist_frame(
+    site_id: str,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user_payload: Dict[str, Any] = Depends(security.require_role("operator")),
+):
+    """Match faces in an uploaded camera frame against active site watchlist references."""
+    _watchlist_site_guard(site_id, user_payload)
+    _ensure_feature_enabled(db, site_id, "watchlist_references")
+
+    raw_bytes = await file.read(WATCHLIST_MAX_REFERENCE_BYTES + 1)
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Empty camera frame uploaded")
+    if len(raw_bytes) > WATCHLIST_MAX_REFERENCE_BYTES:
+        raise HTTPException(status_code=413, detail="Frame exceeds maximum allowed size")
+
+    frame = cv2.imdecode(np.frombuffer(raw_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if frame is None or frame.size == 0:
+        raise HTTPException(status_code=422, detail="Unable to decode camera frame")
+
+    entries = (
+        db.query(models.WatchlistEntry)
+        .filter(
+            models.WatchlistEntry.site_id == site_id,
+            models.WatchlistEntry.active == True,
+        )
+        .all()
+    )
+    return watchlist_matcher.match_frame(frame, entries)
+
+
 def _find_watchlist_entry(
     site_id: str,
     entry_id: str,
@@ -1446,6 +1536,7 @@ def update_watchlist_reference(
         entry.deactivated_at = None if body.active else datetime.utcnow()
     db.commit()
     db.refresh(entry)
+    watchlist_matcher.invalidate_cache(entry.id)
     write_audit(
         db,
         user_payload.get("sub", "operator"),
@@ -1473,6 +1564,7 @@ def deactivate_watchlist_reference(
     entry.deactivated_at = datetime.utcnow()
     db.commit()
     db.refresh(entry)
+    watchlist_matcher.invalidate_cache(entry.id)
     write_audit(
         db,
         user_payload.get("sub", "operator"),
@@ -1524,6 +1616,13 @@ def create_camera(
 
     existing = db.query(models.Camera).filter(models.Camera.id == body.id).first()
     if existing:
+        if existing.site_id:
+            security.validate_site_access(user_payload, existing.site_id)
+        if body.site_id and existing.site_id and body.site_id != existing.site_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Camera '{body.id}' belongs to site '{existing.site_id}' and cannot be reassigned.",
+            )
         existing.name = body.name
         existing.location = body.location
         existing.online = body.online
@@ -1573,6 +1672,8 @@ def create_camera(
         db.add(fence_rule)
         db.commit()
 
+    video_stream.mark_camera_active(cam.id)
+
     # If RTSP URL is provided and camera is online, start capture worker immediately
     if cam.online and cam.rtsp_url and cam.rtsp_url.strip():
         video_stream.get_or_create_worker(cam.id, cam.rtsp_url.strip())
@@ -1601,9 +1702,19 @@ def delete_camera(
     if cam.site_id:
         security.validate_site_access(user_payload, cam.site_id)
 
-    video_stream.stop_worker(cam.id)
+    video_stream.cleanup_camera_state(cam.id)
+    try:
+        weapon_verifier.get_weapon_verifier().reset_camera(cam.id)
+    except Exception:
+        pass
     site_id = cam.site_id
     cam_name = cam.name
+    # Preserve historical alerts/evidence while clearing non-cascading child FKs for Postgres safety
+    db.query(models.Alert).filter(models.Alert.cam_id == cam_id).update({models.Alert.cam_id: None}, synchronize_session=False)
+    db.query(models.EvidenceAsset).filter(models.EvidenceAsset.camera_id == cam_id).update({models.EvidenceAsset.camera_id: None}, synchronize_session=False)
+    db.query(models.CameraCredentialReference).filter(models.CameraCredentialReference.camera_id == cam_id).delete(synchronize_session=False)
+    db.query(models.RuleSetVersion).filter(models.RuleSetVersion.camera_id == cam_id).delete(synchronize_session=False)
+    db.query(models.FenceRule).filter(models.FenceRule.camera_id == cam_id).delete(synchronize_session=False)
     db.delete(cam)
     db.commit()
 
@@ -1654,9 +1765,6 @@ def camera_stream(
         video_stream.stream_mjpeg(cam_id),
         media_type="multipart/x-mixed-replace; boundary=frame",
         headers={
-            "Access-Control-Allow-Origin": "*",
-            "Access-Control-Allow-Methods": "GET, OPTIONS",
-            "Access-Control-Allow-Headers": "*",
             "Cache-Control": "no-cache, no-store, must-revalidate",
             "Pragma": "no-cache",
             "Expires": "0",
@@ -1669,17 +1777,18 @@ def camera_stream(
 def get_camera_single_frame(
     cam_id: str,
     token: Optional[str] = Query(default=None),
+    grant: Optional[str] = Query(default=None),
     db: Session = Depends(get_db)
 ):
     """Fetch an instantaneous single frame at a time from camera (PRD v1 FR-1.2, FR-2.3)."""
-    if security.ENV != "test" and token and isinstance(token, str):
-        payload = security.validate_token(token)
-        cam = db.query(models.Camera).filter(models.Camera.id == cam_id).first()
-        if cam and cam.site_id:
-            security.validate_site_access(payload, cam.site_id)
-
+    payload = security.validate_browser_grant(grant, "camera_stream", cam_id) if grant else security.validate_token(token)
     cam = db.query(models.Camera).filter(models.Camera.id == cam_id).first()
-    if cam and cam.rtsp_url and cam.rtsp_url.strip():
+    if not cam:
+        raise HTTPException(status_code=404, detail=f"Camera {cam_id} not found")
+    if cam.site_id:
+        security.validate_site_access(payload, cam.site_id)
+
+    if cam.rtsp_url and cam.rtsp_url.strip():
         video_stream.get_or_create_worker(cam.id, cam.rtsp_url.strip())
 
     frame_bytes = video_stream.get_camera_frame(cam_id)
@@ -1693,7 +1802,6 @@ def get_camera_single_frame(
             "X-Camera-ID": cam_id,
             "X-Frame-Timestamp": str(datetime.utcnow().timestamp()),
             "X-Detector-Status": "active",
-            "Access-Control-Allow-Origin": "*",
             "Cache-Control": "no-cache, no-store, must-revalidate"
         }
     )
@@ -1718,9 +1826,15 @@ def get_camera_detections_endpoint(
 @app.post("/api/cameras/{cam_id}/step-frame", response_model=schemas.FrameStepOut)
 def step_camera_frame(
     cam_id: str,
+    db: Session = Depends(get_db),
     user_payload: Dict[str, Any] = Depends(security.require_role("operator", allow_guest_operator=True))
 ):
     """Step forward exactly one camera frame at a time (PRD v1 FR-1.4)."""
+    cam = db.query(models.Camera).filter(models.Camera.id == cam_id).first()
+    if not cam:
+        raise HTTPException(status_code=404, detail=f"Camera {cam_id} not found")
+    if cam.site_id:
+        security.validate_site_access(user_payload, cam.site_id)
     frame_bytes, detections, frame_idx = video_stream.step_single_frame(cam_id)
     return schemas.FrameStepOut(
         cam_id=cam_id,
@@ -1733,7 +1847,7 @@ def step_camera_frame(
 
 @app.post("/cameras/{cam_id}/process-frame", response_model=schemas.SingleFrameAnalysisOut)
 @app.post("/api/cameras/{cam_id}/process-frame", response_model=schemas.SingleFrameAnalysisOut)
-async def process_camera_frame(
+def process_camera_frame(
     cam_id: str,
     file: Optional[UploadFile] = File(default=None),
     low_light: Optional[bool] = Query(default=None),
@@ -1752,7 +1866,7 @@ async def process_camera_frame(
     security.validate_site_access(user_payload, cam.site_id)
 
     if file:
-        frame_bytes = await file.read()
+        frame_bytes = file.file.read()
     else:
         frame_bytes = video_stream.get_camera_frame(cam_id)
 
@@ -1777,6 +1891,8 @@ def toggle_camera(
     cam = db.query(models.Camera).filter(models.Camera.id == cam_id).first()
     if not cam:
         raise HTTPException(status_code=404, detail="Camera not found")
+    if cam.site_id:
+        security.validate_site_access(user_payload, cam.site_id)
 
     cam.online = not cam.online
     if cam.online and cam.fps == 0:
@@ -1797,12 +1913,18 @@ def toggle_camera_night(
     cam = db.query(models.Camera).filter(models.Camera.id == cam_id).first()
     if not cam:
         raise HTTPException(status_code=404, detail="Camera not found")
+    if cam.site_id:
+        security.validate_site_access(user_payload, cam.site_id)
 
     cam.night = not cam.night
     db.commit()
     db.refresh(cam)
     if cam_id in video_stream.generators:
         video_stream.generators[cam_id].is_night = cam.night
+    with video_stream._workers_lock:
+        w = video_stream.workers.get(cam_id) or video_stream.workers.get(cam_id.lower())
+    if w is not None:
+        w.night_mode = cam.night
     write_audit(db, user_payload.get("sub", "operator"), "toggle_night", site_id=cam.site_id, detail=f"{cam_id} -> night={cam.night}")
     return camera_to_out(cam)
 
@@ -1839,6 +1961,17 @@ def create_fence_rule(
 ):
     site_id = body.site_id or "site-alpha"
     security.validate_site_access(user_payload, site_id)
+
+    target_cam = db.query(models.Camera).filter(models.Camera.id == body.camera_id).first()
+    if not target_cam:
+        raise HTTPException(status_code=404, detail=f"Camera {body.camera_id} not found")
+    if target_cam.site_id and target_cam.site_id != site_id:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Camera '{body.camera_id}' belongs to site '{target_cam.site_id}', not '{site_id}'.",
+        )
+    if target_cam.site_id:
+        security.validate_site_access(user_payload, target_cam.site_id)
 
     allowed_types = {"tripwire", "polygon_zone", "loiter_zone"}
     if body.rule_type not in allowed_types:
@@ -2171,9 +2304,9 @@ async def patch_alert(
         await manager.broadcast({
             "event": "alert_updated",
             "data": out.model_dump(by_alias=True)
-        })
-    except Exception:
-        pass
+        }, site_id=alert.site_id)
+    except Exception as exc:
+        logger.warning("WS alert_updated broadcast failed: %s", exc)
     return out
 
 
@@ -2194,6 +2327,7 @@ async def escalate_alert(
     now = datetime.utcnow()
     deadline = now + timedelta(minutes=body.deadline_minutes or 5)
 
+    previous_state = alert.state or "open"
     alert.state = "escalated"
     alert.escalation_target = body.escalation_target
     if body.notes:
@@ -2213,7 +2347,7 @@ async def escalate_alert(
         alert_id=alert.id,
         site_id=alert.site_id,
         user_id=operator_user,
-        previous_state=alert.state,
+        previous_state=previous_state,
         new_state="escalated",
         reason_code=f"escalated_to_{body.escalation_target}",
         notes=body.notes
@@ -2240,9 +2374,9 @@ async def escalate_alert(
                 "notes": body.notes,
                 "escalatedBy": operator_user
             }
-        })
-    except Exception:
-        pass
+        }, site_id=alert.site_id)
+    except Exception as exc:
+        logger.warning("WS alert_escalated broadcast failed: %s", exc)
 
     return schemas.AlertEscalationOut(
         id=escalation.id,
@@ -2335,8 +2469,8 @@ async def bulk_disposition(
                 "newState": body.new_state
             }
         })
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("WS bulk_alerts_updated broadcast failed: %s", exc)
 
     return schemas.AlertBulkDispositionOut(
         updated_count=len(updated),
@@ -2358,8 +2492,8 @@ async def silence_siren(
             "event": "siren_silenced",
             "data": {"silencedBy": operator_user, "timestamp": datetime.utcnow().isoformat()}
         })
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("WS siren_silenced broadcast failed: %s", exc)
     return {"status": "silenced", "silenced_by": operator_user}
 
 
@@ -2396,7 +2530,8 @@ def get_quality_feedback_report(
     )
 
 
-@app.get("/alerts/{alert_id}/evidence")
+@app.get("/alerts/{alert_id}/evidence", response_model=schemas.AlertEvidenceOut)
+@app.get("/api/alerts/{alert_id}/evidence", response_model=schemas.AlertEvidenceOut)
 def get_alert_evidence(
     alert_id: str,
     db: Session = Depends(get_db),
@@ -2412,15 +2547,15 @@ def get_alert_evidence(
     evidence = db.query(models.EvidenceAsset).filter(models.EvidenceAsset.alert_id == alert_id).first()
     snapshot = security.decrypt_field(alert.snapshot_enc) if alert.snapshot_enc else None
     write_audit(db, user_payload.get("sub"), "access_evidence", site_id=alert.site_id, detail=f"Inspected evidence for {alert_id}")
-    return {
-        "alert_id": alert.id,
-        "site_id": alert.site_id,
-        "camera_id": alert.cam_id,
-        "captured_at": alert.ts.isoformat(),
-        "content_hash": alert.evidence_hash or (evidence.content_hash if evidence else None),
-        "has_snapshot": snapshot is not None,
-        "snapshot": snapshot,
-    }
+    return schemas.AlertEvidenceOut(
+        alert_id=alert.id,
+        site_id=alert.site_id or "site-alpha",
+        camera_id=alert.cam_id,
+        captured_at=alert.ts.isoformat() if alert.ts else datetime.utcnow().isoformat(),
+        content_hash=alert.evidence_hash or (evidence.content_hash if evidence else None),
+        has_snapshot=snapshot is not None,
+        snapshot=snapshot,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -2493,7 +2628,7 @@ def review_tactical_recommendation(
     recommendation_id: str,
     req: schemas.RecommendationReviewRequest,
     db: Session = Depends(get_db),
-    user_payload: Dict[str, Any] = Depends(security.require_role("supervisor", allow_guest_operator=True))
+    user_payload: Dict[str, Any] = Depends(security.require_role("supervisor"))
 ):
     """Supervisor review and approval of tactical recommendations (PRD v1 FR-7.5)."""
     rec = db.query(models.Recommendation).filter(models.Recommendation.id == recommendation_id).first()
@@ -2540,7 +2675,7 @@ def export_alerts_csv(
             a.assigned_to or "", a.evidence_hash or "", detail
         ])
 
-    target_site = site_id or "all_sites"
+    target_site = site_id or (allowed_sites[0] if len(allowed_sites) == 1 and allowed_sites[0] != "*" else None)
     write_audit(db, user_payload.get("sub"), "export_csv", site_id=target_site, detail=f"Exported {len(alerts)} alerts to CSV")
 
     return Response(
@@ -2625,7 +2760,13 @@ def validate_backup_archive(
     user_payload: Dict[str, Any] = Depends(security.require_role("admin"))
 ):
     """FR-5.3 / V6-05: Preflight verification of backup archive HMAC signature & checksum."""
-    res = backup_service.validate_backup_manifest(backup_path, expected_site_id=site_id)
+    if site_id:
+        security.validate_site_access(user_payload, site_id)
+    try:
+        safe_path = backup_service.resolve_backup_file_path(backup_path, base_dir="backups")
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    res = backup_service.validate_backup_manifest(safe_path, expected_site_id=site_id)
     return res
 
 
@@ -2637,7 +2778,11 @@ def trigger_site_restore(
     user_payload: Dict[str, Any] = Depends(security.require_role("admin"))
 ):
     security.validate_site_access(user_payload, site_id)
-    res = backup_service.restore_site_backup(db, backup_path, site_id)
+    try:
+        safe_path = backup_service.resolve_backup_file_path(backup_path, base_dir="backups")
+        res = backup_service.restore_site_backup(db, safe_path, site_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
     return res
 
 
@@ -2661,6 +2806,8 @@ def verify_ledger(
     db: Session = Depends(get_db),
     user_payload: Dict[str, Any] = Depends(security.require_role("operator", allow_guest_operator=True))
 ):
+    if site_id:
+        security.validate_site_access(user_payload, site_id)
     return ledger.verify_chain(db)
 
 
@@ -2693,7 +2840,7 @@ def get_audit_log(
 @app.get("/api/c2/deliveries")
 def list_c2_deliveries(
     site_id: Optional[str] = Query(default=None),
-    user_payload: Dict[str, Any] = Depends(security.require_role("supervisor", allow_guest_operator=True))
+    user_payload: Dict[str, Any] = Depends(security.require_role("supervisor"))
 ):
     """List historical C2 tactical deliveries and pending retry queue."""
     allowed_sites = user_payload.get("site_ids", ["*"])
@@ -2732,8 +2879,25 @@ def retry_c2_delivery(
 
 
 @app.post("/api/c2/mock-webhook")
-def c2_mock_webhook(payload: dict):
-    return {"status": "received", "timestamp": datetime.utcnow().isoformat()}
+def c2_mock_webhook(
+    request: Request,
+    payload: dict,
+    db: Session = Depends(get_db),
+):
+    if security.ENV == "production":
+        raise HTTPException(status_code=404, detail="Mock webhook is disabled in production")
+
+    sig_header = (request.headers.get("x-ibvap-signature") or "").strip()
+    if sig_header:
+        expected_sig = rule_engine.sign_c2_payload(_json.dumps(payload, sort_keys=True))
+        if hmac.compare_digest(sig_header, expected_sig):
+            return {"status": "received", "authenticated_via": "hmac", "timestamp": datetime.utcnow().isoformat()}
+        raise HTTPException(status_code=401, detail="Invalid C2 webhook signature")
+
+    auth_header = (request.headers.get("authorization") or "").strip()
+    bearer_token = auth_header.split(" ", 1)[1].strip() if auth_header.lower().startswith("bearer ") else None
+    security.require_role("operator", allow_guest_operator=True)(token=bearer_token, db=db)
+    return {"status": "received", "authenticated_via": "bearer", "timestamp": datetime.utcnow().isoformat()}
 
 
 # ---------------------------------------------------------------------------
@@ -2863,8 +3027,12 @@ def _discover_gemini_candidates(api_key: str, requested_model: Optional[str] = N
     discovered: List[Tuple[str, str]] = []
     for ver in ("v1beta", "v1"):
         try:
-            url = f"https://generativelanguage.googleapis.com/{ver}/models?key={api_key}"
-            req = urllib.request.Request(url, headers={"Content-Type": "application/json"}, method="GET")
+            url = f"https://generativelanguage.googleapis.com/{ver}/models"
+            req = urllib.request.Request(
+                url,
+                headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+                method="GET",
+            )
             with urllib.request.urlopen(req, timeout=8) as resp:
                 data = _json.loads(resp.read().decode("utf-8"))
                 for m in data.get("models", []):
@@ -3085,11 +3253,11 @@ def _call_agent37(
         for api_ver, active_model in candidates_to_try:
             if active_model in overloaded_models:
                 continue
-            endpoint = f"https://generativelanguage.googleapis.com/{api_ver}/models/{active_model}:generateContent?key={api_key}"
+            endpoint = f"https://generativelanguage.googleapis.com/{api_ver}/models/{active_model}:generateContent"
             req = urllib.request.Request(
                 endpoint,
                 data=body,
-                headers={"Content-Type": "application/json"},
+                headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
                 method="POST"
             )
             try:
@@ -3097,9 +3265,14 @@ def _call_agent37(
                     data = _json.loads(resp.read().decode("utf-8"))
                     candidates = data.get("candidates", [])
                     if not candidates:
-                        raise HTTPException(status_code=502, detail="Gemini returned no response candidates")
+                        last_error_detail = "Gemini returned no response candidates"
+                        continue
                     parts = candidates[0].get("content", {}).get("parts", [])
-                    return "".join(p.get("text", "") for p in parts)
+                    text_out = "".join(p.get("text", "") for p in parts).strip()
+                    if not text_out:
+                        last_error_detail = "Gemini returned an empty response"
+                        continue
+                    return text_out
             except urllib.error.HTTPError as exc:
                 detail = exc.read().decode("utf-8", errors="replace")
                 last_error_detail = detail
@@ -3120,7 +3293,12 @@ def _call_agent37(
         raise HTTPException(status_code=502, detail=f"Gemini unreachable across all tested models: {str(last_error_detail)[:300]}")
 
     # 4. OpenAI / OpenAI-compatible endpoint
-    endpoint = custom_url_override or os.environ.get("AGENT37_BASE_URL") or "https://api.openai.com/v1/chat/completions"
+    raw_endpoint = custom_url_override or os.environ.get("AGENT37_BASE_URL") or "https://api.openai.com/v1/chat/completions"
+    clean_ep = raw_endpoint.rstrip("/")
+    if clean_ep.endswith("/v1") or ("openai.com" in clean_ep and not clean_ep.endswith("/completions")):
+        endpoint = f"{clean_ep}/chat/completions"
+    else:
+        endpoint = raw_endpoint
     active_model = model or os.environ.get("AGENT37_MODEL") or ("gpt-4o-mini" if "openai.com" in endpoint else "agent37")
     headers = {
         "Content-Type": "application/json",
@@ -3179,6 +3357,12 @@ def upsert_agent37_settings(
         raise HTTPException(status_code=422, detail="api_key must not be empty")
     if len(api_key) < 6:
         raise HTTPException(status_code=422, detail="api_key appears too short to be valid")
+
+    if base_url:
+        try:
+            base_url = rule_engine.validate_c2_webhook_url(base_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
 
     provider = _detect_provider(api_key, base_url)
     if provider == "demo" and security.ENV == "production":
@@ -3466,6 +3650,7 @@ def ai_investigate_alert(
     alert = db.query(models.Alert).filter(models.Alert.id == alert_id).first()
     if not alert:
         raise HTTPException(status_code=404, detail=f"Alert {alert_id} not found")
+    security.validate_site_access(user_payload, alert.site_id)
 
     # Fetch correlated alerts from the same camera within ±30 min window
     ts_alert = alert.ts or datetime.utcnow()
@@ -3579,6 +3764,17 @@ def ai_investigate_alert(
         result = _json.loads(clean)
         result["key_findings"] = _coerce_str_list(result.get("key_findings"))
         result["recommended_actions"] = _coerce_str_list(result.get("recommended_actions"))
+        raw_timeline = result.get("timeline")
+        if isinstance(raw_timeline, list):
+            result["timeline"] = [
+                {"time": str(item.get("time") or "—"), "event": str(item.get("event") or item.get("detail") or "")}
+                if isinstance(item, dict)
+                else {"time": "—", "event": str(item)}
+                for item in raw_timeline
+                if item is not None
+            ]
+        else:
+            result["timeline"] = []
     except Exception:
         result = {
             "summary": raw[:500],
@@ -3615,8 +3811,11 @@ def ai_surveillance_briefing(
     and calls Agent37 (or local analytical fallback if no API key is configured)
     to produce a structured intelligence summary report.
     """
-    # Parse time window (ISO strings or hours integer)
-    hours_back = int(body.get("hours_back", 24))
+    # Parse time window (hours integer)
+    try:
+        hours_back = int(body.get("hours_back", 24))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=422, detail="hours_back must be an integer")
     hours_back = max(1, min(hours_back, 168))  # 1h – 7d cap
     since = datetime.utcnow() - timedelta(hours=hours_back)
 
@@ -3624,12 +3823,17 @@ def ai_surveillance_briefing(
     cfg = _get_agent37_config(db)
     api_key = cfg.get("api_key")
 
-    alerts_q = db.query(models.Alert).filter(
-        models.Alert.ts >= since
-    ).order_by(models.Alert.ts.desc()).limit(200).all()
+    allowed_sites = user_payload.get("site_ids", ["*"])
+    alerts_query = db.query(models.Alert).filter(models.Alert.ts >= since)
+    cams_query = db.query(models.Camera)
+    if "*" not in allowed_sites:
+        alerts_query = alerts_query.filter(models.Alert.site_id.in_(allowed_sites))
+        cams_query = cams_query.filter(models.Camera.site_id.in_(allowed_sites))
 
-    total_cams = db.query(models.Camera).count()
-    online_cams = db.query(models.Camera).filter(models.Camera.online == True).count()
+    alerts_q = alerts_query.order_by(models.Alert.ts.desc()).limit(200).all()
+
+    total_cams = cams_query.count()
+    online_cams = cams_query.filter(models.Camera.online == True).count()
 
     if not alerts_q:
         engine_name = _detect_provider(api_key, cfg.get("base_url")) if api_key else "local"
@@ -3664,8 +3868,9 @@ def ai_surveillance_briefing(
     for a in alerts_q:
         type_counts[a.type] = type_counts.get(a.type, 0) + 1
         sev_counts[a.sev] = sev_counts.get(a.sev, 0) + 1
-        cam_counts[a.cam_id] = cam_counts.get(a.cam_id, 0) + 1
-        cam_names[a.cam_id] = a.cam_name
+        cam_key = a.cam_id or "archived-camera"
+        cam_counts[cam_key] = cam_counts.get(cam_key, 0) + 1
+        cam_names[cam_key] = a.cam_name or "Archived Camera"
 
     hotspot_cams = sorted(cam_counts.items(), key=lambda x: x[1], reverse=True)[:5]
     hotspot_list = [{"cam_id": k, "cam_name": cam_names.get(k, k), "count": v} for k, v in hotspot_cams]
@@ -3784,6 +3989,27 @@ def ai_surveillance_briefing(
         result["hotspot_cameras"] = _coerce_str_list(result.get("hotspot_cameras"))
         result["patterns_observed"] = _coerce_str_list(result.get("patterns_observed"))
         result["recommended_priorities"] = _coerce_str_list(result.get("recommended_priorities"))
+        raw_incidents = result.get("key_incidents")
+        if isinstance(raw_incidents, list):
+            normalized_incidents = []
+            for idx, inc in enumerate(raw_incidents):
+                if isinstance(inc, dict):
+                    normalized_incidents.append({
+                        "id": str(inc.get("id") or f"INC-{idx + 1}"),
+                        "type": str(inc.get("type") or "alert"),
+                        "camera": str(inc.get("camera") or inc.get("cam_name") or "Unknown"),
+                        "significance": str(inc.get("significance") or inc.get("detail") or ""),
+                    })
+                elif inc is not None:
+                    normalized_incidents.append({
+                        "id": f"INC-{idx + 1}",
+                        "type": "alert",
+                        "camera": "Unknown",
+                        "significance": str(inc),
+                    })
+            result["key_incidents"] = normalized_incidents
+        else:
+            result["key_incidents"] = []
         if not isinstance(result.get("alert_breakdown"), dict) or not result.get("alert_breakdown"):
             result["alert_breakdown"] = type_counts
     except Exception:
@@ -3845,11 +4071,14 @@ async def ws_alerts(
         await websocket.close(code=1008)
         return
 
-    await manager.connect(websocket)
+    site_scope = [site_id] if site_id else payload.get("site_ids", ["*"])
+    await manager.connect(websocket, site_ids=site_scope)
     try:
         while True:
             await websocket.receive_text()
     except WebSocketDisconnect:
+        pass
+    finally:
         manager.disconnect(websocket)
 
 
@@ -3870,6 +4099,10 @@ if _HAS_SERVABLE_FRONTEND:
         "/dashboard",
         "/monitor",
         "/camgrid",
+        "/alerts",
+        "/overview",
+        "/timeline",
+        "/cameras",
         "/vault",
         "/analytics",
         "/models",

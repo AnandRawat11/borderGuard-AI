@@ -25,8 +25,9 @@ export const AIInvestigation: React.FC = () => {
   const [customAlertId, setCustomAlertId] = useState('');
   const [keyStatus, setKeyStatus] = useState<Agent37KeyStatus | null>(null);
 
-  const canInvestigate = currentUser?.role === 'supervisor' || currentUser?.role === 'admin';
-  const isAdmin = currentUser?.role === 'admin';
+  const canInvestigate = Boolean(currentUser?.accessToken) && (currentUser?.role === 'supervisor' || currentUser?.role === 'admin');
+  const isAdmin = Boolean(currentUser?.accessToken) && currentUser?.role === 'admin';
+  const hasAutoSelectedRef = React.useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -37,7 +38,8 @@ export const AIInvestigation: React.FC = () => {
   }, [currentUser?.accessToken]);
 
   useEffect(() => {
-    if (alerts.length > 0 && !selectedAlertId && !customAlertId) {
+    if (!hasAutoSelectedRef.current && alerts.length > 0 && !selectedAlertId && !customAlertId) {
+      hasAutoSelectedRef.current = true;
       setSelectedAlertId(alerts[0].id);
     }
   }, [alerts, selectedAlertId, customAlertId]);
@@ -109,7 +111,7 @@ export const AIInvestigation: React.FC = () => {
                 <option value="">-- Choose an alert --</option>
                 {alerts.map(a => (
                   <option key={a.id} value={a.id}>
-                    [{a.sev.toUpperCase()}] {a.type} · {a.camName} · {a.id.slice(0, 12)}…
+                    [{a.sev.toUpperCase()}] {a.type} · {a.camName} · {a.id.length > 12 ? `${a.id.slice(0, 12)}…` : a.id}
                   </option>
                 ))}
               </select>
@@ -208,7 +210,7 @@ export const AIInvestigation: React.FC = () => {
                     {inv.threat_level}
                   </span>
                   <span className="text-[11px] text-txt-muted">
-                    Alert: <code className="text-txt-primary">{result.alert_id.slice(0, 16)}…</code>
+                    Alert: <code className="text-txt-primary">{result.alert_id.length > 16 ? `${result.alert_id.slice(0, 16)}…` : result.alert_id}</code>
                     &nbsp;·&nbsp;{result.correlated_count} correlated alerts
                   </span>
                 </div>
@@ -226,15 +228,15 @@ export const AIInvestigation: React.FC = () => {
                   <i className="ti ti-timeline text-primary" />
                   <span className="text-[11px] font-bold uppercase tracking-widest text-txt-muted">Incident Timeline</span>
                 </div>
-                {inv.timeline.length === 0 ? (
+                {(inv.timeline || []).length === 0 ? (
                   <p className="text-[12px] text-txt-muted italic">No timeline data available.</p>
                 ) : (
                   <div className="space-y-3">
-                    {inv.timeline.map((t, i) => (
+                    {(inv.timeline || []).map((t, i, arr) => (
                       <div key={i} className="flex gap-3">
                         <div className="flex flex-col items-center">
                           <div className="w-2 h-2 rounded-full bg-primary mt-1 shrink-0" />
-                          {i < inv.timeline.length - 1 && <div className="w-px flex-1 bg-border-subtle mt-1" />}
+                          {i < arr.length - 1 && <div className="w-px flex-1 bg-border-subtle mt-1" />}
                         </div>
                         <div className="pb-2.5 min-w-0">
                           <div className="text-[10px] text-txt-muted font-mono">{t.time}</div>
@@ -251,11 +253,11 @@ export const AIInvestigation: React.FC = () => {
                   <i className="ti ti-search text-status-warning" />
                   <span className="text-[11px] font-bold uppercase tracking-widest text-txt-muted">Key Findings</span>
                 </div>
-                {inv.key_findings.length === 0 ? (
+                {(inv.key_findings || []).length === 0 ? (
                   <p className="text-[12px] text-txt-muted italic">No findings reported.</p>
                 ) : (
                   <ul className="space-y-2.5">
-                    {inv.key_findings.map((f, i) => (
+                    {(inv.key_findings || []).map((f, i) => (
                       <li key={i} className="flex items-start gap-2.5 text-[12px] text-txt-primary">
                         <i className="ti ti-point-filled text-status-warning mt-0.5 shrink-0 text-[8px]" />
                         {f}
@@ -272,11 +274,11 @@ export const AIInvestigation: React.FC = () => {
                   <i className="ti ti-clipboard-list text-status-success" />
                   <span className="text-[11px] font-bold uppercase tracking-widest text-txt-muted">Recommended Actions</span>
                 </div>
-                {inv.recommended_actions.length === 0 ? (
+                {(inv.recommended_actions || []).length === 0 ? (
                   <p className="text-[12px] text-txt-muted italic">No actions recommended.</p>
                 ) : (
                   <ol className="space-y-2.5">
-                    {inv.recommended_actions.map((a, i) => (
+                    {(inv.recommended_actions || []).map((a, i) => (
                       <li key={i} className="flex items-start gap-2.5 text-[12px] text-txt-primary">
                         <span className="font-mono text-primary font-bold text-[11px] shrink-0">
                           {String(i + 1).padStart(2, '0')}.

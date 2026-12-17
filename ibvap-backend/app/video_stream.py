@@ -30,6 +30,8 @@ os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp|stime
 
 logger = logging.getLogger("ibvap.video")
 _detector_lock = threading.Lock()
+_workers_lock = threading.Lock()
+_closed_cameras: set = set()
 
 
 def _mask_uri(uri: str) -> str:
@@ -269,6 +271,8 @@ class VideoCaptureWorker:
         self.running = False
         self.cap = None
         self._cap_lock = threading.Lock()
+        self._state_lock = threading.Lock()
+        self._stop_event = threading.Event()
         self.last_frame_bytes: Optional[bytes] = None
         self.last_frame_shape: Tuple[int, int] = (360, 640)
         self.last_detections: List[Dict[str, Any]] = []
@@ -344,11 +348,13 @@ class VideoCaptureWorker:
 
         success, buf = cv2.imencode('.jpg', img, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
         if success:
-            self.last_frame_bytes = buf.tobytes()
+            with self._state_lock:
+                self.last_frame_bytes = buf.tobytes()
 
     def start(self):
         if self.running:
             return
+        self._stop_event.clear()
         self.running = True
         self._capture_thread = threading.Thread(target=self._capture_loop, daemon=True, name=f"Capture-{self.cam_id}")
         self._process_thread = threading.Thread(target=self._process_loop, daemon=True, name=f"Process-{self.cam_id}")
@@ -388,7 +394,8 @@ class VideoCaptureWorker:
                             except Exception:
                                 pass
                             self.cap = None
-                    time.sleep(retry_delay)
+                    if self._stop_event.wait(retry_delay):
+                        break
                     retry_delay = min(retry_delay * 1.5, 10.0)
                     continue
 
@@ -424,7 +431,9 @@ class VideoCaptureWorker:
                                 self.last_error = "Fixture stream read failed repeatedly; reopening"
                                 break
                             cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                            time.sleep(0.033)
+                            self.tracker.reset()
+                            if self._stop_event.wait(0.033):
+                                break
                             continue
                         else:
                             self.last_error = "Stream ended or disconnected"
@@ -440,7 +449,8 @@ class VideoCaptureWorker:
                     elapsed_read = time.time() - loop_t0
                     sleep_time = frame_interval - elapsed_read
                     if sleep_time > 0.001:
-                        time.sleep(sleep_time)  # FPS-paced yield to prevent busy-spin & CPU heat
+                        if self._stop_event.wait(sleep_time):  # FPS-paced yield to prevent busy-spin & CPU heat
+                            break
 
             except Exception as e:
                 safe_err = _sanitize_error_message(str(e), self.source_uri)
@@ -451,7 +461,8 @@ class VideoCaptureWorker:
                     f"Capture error on {_mask_uri(self.source_uri)}: {safe_err}\nRetrying...",
                     is_error=True
                 )
-                time.sleep(2.0)
+                if self._stop_event.wait(2.0):
+                    break
             finally:
                 with self._cap_lock:
                     if self.cap:
@@ -460,6 +471,11 @@ class VideoCaptureWorker:
                         except Exception:
                             pass
                         self.cap = None
+                    elif cap is not None:
+                        try:
+                            cap.release()
+                        except Exception:
+                            pass
 
     def _process_loop(self):
         from .rule_engine import evaluate_track_against_rules_sync
@@ -481,7 +497,8 @@ class VideoCaptureWorker:
                 # Always encode clean frame for live MJPEG streaming
                 success, buf = cv2.imencode('.jpg', frame, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
                 if success:
-                    self.last_frame_bytes = buf.tobytes()
+                    with self._state_lock:
+                        self.last_frame_bytes = buf.tobytes()
 
                 is_local_fixture = bool(self.source_uri and os.path.exists(self.source_uri))
                 now_inf = time.time()
@@ -543,19 +560,22 @@ class VideoCaptureWorker:
                                 })
 
                     inf_elapsed_s = time.time() - t0
-                    self.inference_latency_ms = round(inf_elapsed_s * 1000.0, 1)
                     # Adaptive duty-cycle cooling: guarantee CPU headroom after slow ONNX passes
                     self._next_inference_at = time.time() + max(self.min_inference_interval, inf_elapsed_s * 1.5)
 
                     # Update object tracker in 0-100% image-plane coordinates
                     tracker_dets = _detections_to_tracker_input(detections, w, h)
                     active_tracks = self.tracker.update(tracker_dets)
-                    self.last_detections = detections
-                    self.last_tracks = active_tracks
-                    self.last_updated_at = time.time()
+                    with self._state_lock:
+                        self.inference_latency_ms = round(inf_elapsed_s * 1000.0, 1)
+                        self.last_detections = detections
+                        self.last_tracks = active_tracks
+                        self.last_updated_at = time.time()
 
                     # Evaluate active tracks against DB rules in isolated session
                     if active_tracks:
+                        with self._state_lock:
+                            current_frame_bytes = self.last_frame_bytes
                         db = self.session_factory()
                         try:
                             from .models import Camera
@@ -564,13 +584,13 @@ class VideoCaptureWorker:
                             if camera:
                                 self.night_mode = bool(getattr(camera, "night", False))
                                 for trk in active_tracks:
-                                    evaluate_track_against_rules_sync(db, camera, trk, self.last_frame_bytes)
+                                    evaluate_track_against_rules_sync(db, camera, trk, current_frame_bytes)
                                     if trk.class_name in ("knife", "scissors", "baseball bat", "weapon"):
                                         evaluate_weapon_threat_sync(
                                             db, camera,
                                             {"class_name": trk.class_name, "confidence": trk.confidence, "box": trk.box},
                                             track_id=trk.track_id,
-                                            frame_bytes=self.last_frame_bytes
+                                            frame_bytes=current_frame_bytes
                                         )
                         except Exception as db_err:
                             logger.warning(f"[WORKER DB WARNING] Non-blocking DB/rule error on {self.cam_id}: {db_err}")
@@ -598,7 +618,9 @@ class VideoCaptureWorker:
         """Return latest tracked/detected objects normalized to 0-100% viewport coordinates."""
         weapon_classes = {"knife", "scissors", "baseball bat", "gun", "pistol", "rifle", "firearm", "weapon"}
         items: List[Dict[str, Any]] = []
-        tracks = list(self.last_tracks)
+        with self._state_lock:
+            tracks = list(self.last_tracks)
+            detections = list(self.last_detections)
         if tracks:
             for trk in tracks:
                 bx, by, bw, bh = trk.box
@@ -622,7 +644,7 @@ class VideoCaptureWorker:
                 })
             return items
 
-        for det in list(self.last_detections):
+        for det in detections:
             nb = det.get("norm_box")
             if isinstance(nb, (list, tuple)) and len(nb) == 4:
                 x1, y1, x2, y2 = [float(v) * 100.0 for v in nb]
@@ -647,14 +669,15 @@ class VideoCaptureWorker:
 
     def stop(self):
         self.running = False
+        self._stop_event.set()
         if self._capture_thread and self._capture_thread.is_alive():
             try:
-                self._capture_thread.join(timeout=1.0)
+                self._capture_thread.join(timeout=1.5)
             except Exception:
                 pass
         if self._process_thread and self._process_thread.is_alive():
             try:
-                self._process_thread.join(timeout=1.0)
+                self._process_thread.join(timeout=1.5)
             except Exception:
                 pass
         with self._cap_lock:
@@ -768,30 +791,68 @@ generators: Dict[str, CameraStreamGenerator] = {}
 workers: Dict[str, VideoCaptureWorker] = {}
 
 
+def mark_camera_active(cam_id: str):
+    """Clear a camera ID from the closed-camera registry when recreated or started."""
+    cid_lower = cam_id.lower()
+    with _workers_lock:
+        _closed_cameras.discard(cam_id)
+        _closed_cameras.discard(cid_lower)
+
+
+def is_camera_active(cam_id: str) -> bool:
+    """Return False once a camera has been explicitly cleaned up / deleted."""
+    cid_lower = cam_id.lower()
+    with _workers_lock:
+        return cam_id not in _closed_cameras and cid_lower not in _closed_cameras
+
+
 def get_or_create_worker(cam_id: str, source_uri: str) -> VideoCaptureWorker:
     cid_lower = cam_id.lower()
-    existing = workers.get(cam_id) or workers.get(cid_lower)
-    if existing:
-        if existing.source_uri == source_uri and existing.running:
-            return existing
-        existing.stop()
-        workers.pop(cam_id, None)
-        workers.pop(cid_lower, None)
+    to_stop = None
+    with _workers_lock:
+        _closed_cameras.discard(cam_id)
+        _closed_cameras.discard(cid_lower)
+        existing = workers.get(cam_id) or workers.get(cid_lower)
+        if existing:
+            if existing.source_uri == source_uri and existing.running:
+                return existing
+            to_stop = existing
+            workers.pop(cam_id, None)
+            workers.pop(cid_lower, None)
+
+    if to_stop is not None:
+        to_stop.stop()
 
     worker = VideoCaptureWorker(cam_id, source_uri)
-    workers[cam_id] = worker
+    with _workers_lock:
+        workers[cam_id] = worker
     worker.start()
     return worker
 
 
 def stop_worker(cam_id: str):
     cid_lower = cam_id.lower()
-    if cam_id in workers:
-        workers[cam_id].stop()
-        del workers[cam_id]
-    elif cid_lower in workers:
-        workers[cid_lower].stop()
-        del workers[cid_lower]
+    worker = None
+    with _workers_lock:
+        if cam_id in workers:
+            worker = workers.pop(cam_id)
+        elif cid_lower in workers:
+            worker = workers.pop(cid_lower)
+    if worker is not None:
+        worker.stop()
+
+
+def cleanup_camera_state(cam_id: str):
+    """Stop worker, discard generator/tracker caches, and signal active MJPEG streams to exit."""
+    cid_lower = cam_id.lower()
+    stop_worker(cam_id)
+    with _workers_lock:
+        _closed_cameras.add(cam_id)
+        _closed_cameras.add(cid_lower)
+        generators.pop(cam_id, None)
+        generators.pop(cid_lower, None)
+        _standalone_trackers.pop(cam_id, None)
+        _standalone_trackers.pop(cid_lower, None)
 
 
 _standalone_detector: Optional[YOLODetector] = None
@@ -891,11 +952,14 @@ def check_motion_energy(
 def get_camera_frame(cam_id: str) -> bytes:
     """Fetch an instantaneous single frame from active worker, RTSP ingest, or tactical generator."""
     cid_lower = cam_id.lower()
-    # 1. Check worker
-    if cam_id in workers and workers[cam_id].last_frame_bytes:
-        return workers[cam_id].last_frame_bytes
-    if cid_lower in workers and workers[cid_lower].last_frame_bytes:
-        return workers[cid_lower].last_frame_bytes
+    with _workers_lock:
+        if cam_id in _closed_cameras or cid_lower in _closed_cameras:
+            return b""
+        w = workers.get(cam_id) or workers.get(cid_lower)
+    if w is not None:
+        with w._state_lock:
+            if w.last_frame_bytes:
+                return w.last_frame_bytes
 
     # 2. Check if camera exists in DB with an rtsp_url
     try:
@@ -906,41 +970,47 @@ def get_camera_frame(cam_id: str) -> bytes:
             cam = db.query(Camera).filter(Camera.id.in_([cam_id, cid_lower])).first()
             if cam and cam.rtsp_url and cam.rtsp_url.strip():
                 worker = get_or_create_worker(cam.id, cam.rtsp_url.strip())
-                if worker.last_frame_bytes:
-                    return worker.last_frame_bytes
+                with worker._state_lock:
+                    if worker.last_frame_bytes:
+                        return worker.last_frame_bytes
         finally:
             db.close()
     except Exception as db_err:
         logger.warning(f"DB lookup in get_camera_frame failed: {db_err}")
 
     # 3. Check generators (only if not an RTSP camera)
-    if cid_lower not in generators:
-        scene = "fence"
-        is_night = False
-        if "gate" in cid_lower:
-            scene = "gate"
-        elif "night" in cid_lower or cid_lower == "cam-3":
-            scene = "night"
-            is_night = True
-        generators[cid_lower] = CameraStreamGenerator(cid_lower, scene=scene, is_night=is_night)
-        
-    frame_bytes, _ = generators[cid_lower].generate_frame()
+    with _workers_lock:
+        if cid_lower not in generators:
+            scene = "fence"
+            is_night = False
+            if "gate" in cid_lower:
+                scene = "gate"
+            elif "night" in cid_lower or cid_lower == "cam-3":
+                scene = "night"
+                is_night = True
+            generators[cid_lower] = CameraStreamGenerator(cid_lower, scene=scene, is_night=is_night)
+        gen = generators[cid_lower]
+
+    frame_bytes, _ = gen.generate_frame()
     return frame_bytes
 
 
 def step_single_frame(cam_id: str) -> Tuple[bytes, List[Dict], int]:
     """Advance video feed by exactly 1 frame and return (frame_bytes, detections, frame_idx)."""
     cid_lower = cam_id.lower()
-    if cid_lower not in generators:
-        scene = "fence"
-        is_night = False
-        if "gate" in cid_lower or cid_lower == "cam-2":
-            scene = "gate"
-        elif "night" in cid_lower or cid_lower == "cam-3":
-            scene = "night"
-            is_night = True
-        generators[cid_lower] = CameraStreamGenerator(cid_lower, scene=scene, is_night=is_night)
-    gen = generators[cid_lower]
+    with _workers_lock:
+        _closed_cameras.discard(cam_id)
+        _closed_cameras.discard(cid_lower)
+        if cid_lower not in generators:
+            scene = "fence"
+            is_night = False
+            if "gate" in cid_lower or cid_lower == "cam-2":
+                scene = "gate"
+            elif "night" in cid_lower or cid_lower == "cam-3":
+                scene = "night"
+                is_night = True
+            generators[cid_lower] = CameraStreamGenerator(cid_lower, scene=scene, is_night=is_night)
+        gen = generators[cid_lower]
     frame_bytes, detections = gen.generate_frame()
     gen.last_detections = detections
     return frame_bytes, detections, gen.frame_idx
@@ -1027,9 +1097,10 @@ def process_single_frame(
         # detection source and could produce misleading results.
 
     # Tracker state (tracked in 0-100% image-plane coordinates matching FenceRule)
-    if cam_id not in _standalone_trackers:
-        _standalone_trackers[cam_id] = ObjectTracker(camera_id=cam_id)
-    tracker = _standalone_trackers[cam_id]
+    with _workers_lock:
+        if cam_id not in _standalone_trackers:
+            _standalone_trackers[cam_id] = ObjectTracker(camera_id=cam_id)
+        tracker = _standalone_trackers[cam_id]
     active_tracks = tracker.update(_detections_to_tracker_input(detections, w, h))
 
     # Format output detections (associating active track IDs by IoU where matched)
@@ -1064,15 +1135,14 @@ def process_single_frame(
             "provenance": d.get("provenance", "detector"),
         })
 
-    # Evaluate rules if camera is provided
+    # Evaluate rules across every active track in this frame (never abort on first match)
     alert_created = None
     if camera and active_tracks:
         from .rule_engine import evaluate_track_against_rules_sync, evaluate_weapon_threat_sync
         for trk in active_tracks:
             alert = evaluate_track_against_rules_sync(db, camera, trk, frame_bytes)
-            if alert:
+            if alert and alert_created is None:
                 alert_created = alert
-                break
             if trk.class_name in ("knife", "scissors", "baseball bat", "weapon"):
                 w_alert = evaluate_weapon_threat_sync(
                     db, camera,
@@ -1080,9 +1150,8 @@ def process_single_frame(
                     track_id=trk.track_id,
                     frame_bytes=frame_bytes
                 )
-                if w_alert:
+                if w_alert and alert_created is None:
                     alert_created = w_alert
-                    break
 
     elapsed_ms = round((time.time() - start_time) * 1000.0, 2)
     return {
@@ -1105,17 +1174,22 @@ def process_single_frame(
 def get_camera_detections(cam_id: str) -> Dict[str, Any]:
     """Return latest worker detections/tracks and detector status for a camera."""
     cid_lower = cam_id.lower()
-    worker = workers.get(cam_id) or workers.get(cid_lower)
+    with _workers_lock:
+        worker = workers.get(cam_id) or workers.get(cid_lower)
     if worker:
+        with worker._state_lock:
+            fps = worker.fps
+            latency_ms = worker.inference_latency_ms
+            updated_at = worker.last_updated_at
         return {
             "camId": cam_id,
             "detections": worker.get_serialized_detections(),
-            "fps": worker.fps,
-            "inferenceLatencyMs": worker.inference_latency_ms,
+            "fps": fps,
+            "inferenceLatencyMs": latency_ms,
             "detectorAvailable": bool(worker.detector and worker.detector.is_loaded),
             "detectorError": worker.last_detector_error,
             "lastError": worker.last_error,
-            "updatedAt": worker.last_updated_at,
+            "updatedAt": updated_at,
         }
     detector = get_detector_instance()
     return {
@@ -1131,10 +1205,15 @@ def get_camera_detections(cam_id: str) -> Dict[str, Any]:
 
 
 def stream_mjpeg(cam_id: str):
-    """Generator yielding MJPEG multipart frames."""
-    while True:
-        frame_bytes = get_camera_frame(cam_id)
-        if frame_bytes:
-            yield (b'--frame\r\n'
-                   b'Content-Type: image/jpeg\r\n\r\n' + frame_bytes + b'\r\n')
-        time.sleep(0.08)  # ~12 FPS
+    """Generator yielding MJPEG multipart frames until camera stops or client disconnects."""
+    try:
+        while is_camera_active(cam_id):
+            frame_bytes = get_camera_frame(cam_id)
+            if not is_camera_active(cam_id):
+                break
+            if frame_bytes:
+                yield (b'--frame\r\n'
+                       b'Content-Type: image/jpeg\r\n\r\n' + frame_bytes + b'\r\n')
+            time.sleep(0.08)  # ~12 FPS
+    except GeneratorExit:
+        return

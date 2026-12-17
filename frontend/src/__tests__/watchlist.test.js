@@ -19,9 +19,18 @@ test('watchlist UI is an explicit route and does not include seed records', () =
 
 test('watchlist client uses site-scoped authenticated endpoints and multipart upload', () => {
   const api = readSource('services/api.ts');
+  const context = readSource('context/AppContext.tsx');
+  const viewport = readSource('components/LiveMonitor/CamViewport.tsx');
 
   assert.match(api, /\/api\/sites/);
   assert.match(api, /\/watchlist/);
+  assert.match(api, /\/watchlist\/status/);
+  assert.match(api, /\/watchlist\/match/);
+  assert.match(api, /getWatchlistStatus/);
+  assert.match(api, /matchWatchlistFrame/);
+  assert.match(context, /matchWatchlistFrame/);
+  assert.match(context, /MOST WANTED:/);
+  assert.match(viewport, /MOST WANTED:/);
   assert.match(api, /new FormData\(\)/);
   assert.match(api, /Authorization/);
   assert.match(api, /method: 'PATCH'/);

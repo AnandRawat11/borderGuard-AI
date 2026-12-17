@@ -1301,8 +1301,8 @@ h1, h2, h3, h4, .font-display {
 }
 
 .dbox.watchlist {
-  border: 1.5px solid #06b6d4;
-  box-shadow: 0 0 10px rgba(6, 182, 212, 0.45);
+  border: 2px solid #f43f5e;
+  box-shadow: 0 0 14px rgba(244, 63, 94, 0.55);
 }
 
 .dbox-tag {
@@ -1328,12 +1328,12 @@ h1, h2, h3, h4, .font-display {
 }
 
 .dbox.watchlist .dbox-tag {
-  background: #0891b2;
+  background: #be123c;
   color: #ffffff;
-  border: 1px solid #06b6d4;
+  border: 1px solid #fb7185;
   font-weight: 800;
-  letter-spacing: 0.3px;
-  box-shadow: 0 0 8px rgba(6, 182, 212, 0.5);
+  letter-spacing: 0.35px;
+  box-shadow: 0 0 10px rgba(244, 63, 94, 0.65);
 }
 
 .dbox.friendly .dbox-tag {
@@ -1431,4 +1431,28 @@ button.brand-button:disabled, button.ui-disabled:disabled {
   button { transition: color var(--motion-fast) var(--ease-spatial), background-color var(--motion-fast) var(--ease-spatial), border-color var(--motion-fast) var(--ease-spatial), box-shadow var(--motion-hover) var(--ease-spatial), transform var(--motion-fast) var(--ease-spatial); }
   button:active:enabled { scale: 0.985; }
   .ui-popover, .ui-dialog { animation: rise var(--motion-modal) var(--ease-spatial); }
+  .animate-fade-in { animation: fadeIn 180ms var(--ease-spatial) both; }
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.radial-night {
+  filter: contrast(1.08) brightness(0.92) saturate(0.75) hue-rotate(15deg);
+}
+
+.cv-vignette {
+  background: radial-gradient(circle at center, transparent 58%, rgba(4, 9, 20, 0.52) 100%);
+}
+
+.scanlines {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    rgba(255, 255, 255, 0) 0px,
+    rgba(255, 255, 255, 0) 2px,
+    rgba(0, 0, 0, 0.08) 3px,
+    rgba(0, 0, 0, 0.08) 4px
+  );
 }

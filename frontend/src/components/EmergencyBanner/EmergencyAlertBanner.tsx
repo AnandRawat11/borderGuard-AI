@@ -47,7 +47,7 @@ export const EmergencyAlertBanner: React.FC = () => {
     <div
       role="alert"
       aria-live="assertive"
-      className="shrink-0 bg-status-danger-surface/95 border-b border-status-danger-border text-txt-primary shadow-sm relative z-40 backdrop-blur-md"
+      className="shrink-0 bg-status-danger-surface/95 border-b border-status-danger-border text-txt-primary shadow-sm relative z-30 backdrop-blur-md"
     >
       {/* Top pulsing beacon beam */}
       <div className="absolute top-0 left-0 right-0 h-[2px] bg-status-danger-border" />

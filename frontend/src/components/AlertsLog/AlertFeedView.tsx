@@ -137,7 +137,24 @@ export const AlertFeedView: React.FC = () => {
   // Reason Code Prompt Modal State
   const [promptTarget, setPromptTarget] = useState<{ id: string; targetState: 'resolved' | 'false_positive' } | null>(null);
 
-  const canExport = currentUser?.role === 'supervisor' || currentUser?.role === 'admin';
+  const canExport = Boolean(currentUser?.accessToken) && (currentUser?.role === 'supervisor' || currentUser?.role === 'admin');
+  const modalTriggerFocusRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!escalateTargetAlert && !showLedgerModal) return;
+    modalTriggerFocusRef.current = document.activeElement as HTMLElement | null;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (escalateTargetAlert) setEscalateTargetAlert(null);
+        if (showLedgerModal) setShowLedgerModal(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      modalTriggerFocusRef.current?.focus?.();
+    };
+  }, [escalateTargetAlert, showLedgerModal]);
 
   // Close menus on outside click or Escape key and support keyboard arrow navigation
   useEffect(() => {
@@ -242,6 +259,15 @@ export const AlertFeedView: React.FC = () => {
     const start = (safePage - 1) * PAGE_SIZE;
     return filtered.slice(start, start + PAGE_SIZE);
   }, [filtered, safePage, viewGrouping]);
+
+  useEffect(() => {
+    const validIds = new Set(filtered.map(a => a.id));
+    setSelectedAlertIds(prev => {
+      if (prev.length === 0) return prev;
+      const pruned = prev.filter(id => validIds.has(id));
+      return pruned.length === prev.length ? prev : pruned;
+    });
+  }, [filtered]);
 
   const groupedSections = useMemo(() => {
     if (viewGrouping === 'by-cam') {
@@ -1204,55 +1230,66 @@ export const AlertFeedView: React.FC = () => {
 
       {/* Floating Bulk Action Bar */}
       {selectedAlertIds.length > 0 && (
-        <SpatialOverlay className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-white dark:bg-[var(--bg-surface-elevated)] border border-[#E5E5E5] dark:border-border-default rounded-[10px] shadow-xl text-[#19182A] dark:text-txt-primary px-4 py-2.5 flex items-center gap-3">
-          <span className="text-[13px] font-semibold tabular-nums">
-            {selectedAlertIds.length} selected
-          </span>
-          <div className="h-4 w-px bg-[#E5E5E5] dark:bg-border-default" />
-          <button
-            onClick={() => handleBulkAction('acknowledged')}
-            disabled={bulkActionLoading}
-            className="px-3 py-1.5 rounded-[6px] bg-[#2E18DC] hover:bg-[#2513B4] text-white text-[12px] font-medium transition-colors duration-150 cursor-pointer disabled:opacity-50"
-          >
-            Acknowledge all
-          </button>
-          <button
-            onClick={() => handleBulkAction('resolved', 'bulk_resolved_operator')}
-            disabled={bulkActionLoading}
-            className="px-3 py-1.5 rounded-[6px] border border-[#E5E5E5] dark:border-border-default hover:bg-[#F7F7F9] dark:hover:bg-white/5 text-[12px] font-medium transition-colors duration-150 cursor-pointer disabled:opacity-50"
-          >
-            Resolve all
-          </button>
-          <button
-            onClick={() => handleBulkAction('false_positive', 'false_alarm_bulk')}
-            disabled={bulkActionLoading}
-            className="px-3 py-1.5 rounded-[6px] border border-[#E5E5E5] dark:border-border-default hover:bg-[#F7F7F9] dark:hover:bg-white/5 text-[12px] font-medium transition-colors duration-150 cursor-pointer disabled:opacity-50"
-          >
-            False positive
-          </button>
-          <button
-            onClick={() => setSelectedAlertIds([])}
-            className="text-[12px] text-[#737373] hover:text-[#19182A] dark:hover:text-txt-primary ml-1 cursor-pointer"
-          >
-            Clear
-          </button>
-        </SpatialOverlay>
+        <div className="fixed bottom-4 sm:bottom-6 left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-1.5rem)]">
+          <SpatialOverlay className="bg-white dark:bg-[var(--bg-surface-elevated)] border border-[#E5E5E5] dark:border-border-default rounded-[10px] shadow-xl text-[#19182A] dark:text-txt-primary px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-center gap-2 sm:gap-3">
+            <span className="text-[13px] font-semibold tabular-nums">
+              {selectedAlertIds.length} selected
+            </span>
+            <div className="hidden sm:block h-4 w-px bg-[#E5E5E5] dark:bg-border-default" />
+            <button
+              onClick={() => handleBulkAction('acknowledged')}
+              disabled={bulkActionLoading}
+              className="px-3 py-1.5 rounded-[6px] bg-primary hover:bg-primary-hover text-primary-text text-[12px] font-medium transition-colors duration-150 cursor-pointer disabled:opacity-50"
+            >
+              Acknowledge all
+            </button>
+            <button
+              onClick={() => handleBulkAction('resolved', 'bulk_resolved_operator')}
+              disabled={bulkActionLoading}
+              className="px-3 py-1.5 rounded-[6px] border border-[#E5E5E5] dark:border-border-default hover:bg-[#F7F7F9] dark:hover:bg-white/5 text-[12px] font-medium transition-colors duration-150 cursor-pointer disabled:opacity-50"
+            >
+              Resolve all
+            </button>
+            <button
+              onClick={() => handleBulkAction('false_positive', 'false_alarm_bulk')}
+              disabled={bulkActionLoading}
+              className="px-3 py-1.5 rounded-[6px] border border-[#E5E5E5] dark:border-border-default hover:bg-[#F7F7F9] dark:hover:bg-white/5 text-[12px] font-medium transition-colors duration-150 cursor-pointer disabled:opacity-50"
+            >
+              False positive
+            </button>
+            <button
+              onClick={() => setSelectedAlertIds([])}
+              className="text-[12px] text-[#737373] dark:text-txt-muted hover:text-[#19182A] dark:hover:text-txt-primary ml-1 cursor-pointer"
+            >
+              Clear
+            </button>
+          </SpatialOverlay>
+        </div>
       )}
 
       {/* Threat Escalation Modal */}
       {escalateTargetAlert && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/30 backdrop-blur-md p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="escalation-modal-title"
+          onClick={e => {
+            if (e.target === e.currentTarget) setEscalateTargetAlert(null);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/30 backdrop-blur-md p-4"
+        >
           <SpatialOverlay className="ui-dialog spatial-glass-overlay w-full max-w-[500px] overflow-hidden">
             <div className="flex items-center justify-between px-5 py-3.5 border-b border-border-subtle">
               <div className="flex items-center gap-2.5">
                 <i className="ti ti-arrow-badge-up text-lg text-status-danger" aria-hidden="true" />
                 <div>
-                  <div className="text-sm font-bold font-display text-txt-primary">Tactical Threat Escalation</div>
+                  <div id="escalation-modal-title" className="text-sm font-bold font-display text-txt-primary">Tactical Threat Escalation</div>
                   <div className="text-[10px] text-txt-muted font-mono">{escalateTargetAlert.id} · {escalateTargetAlert.camName}</div>
                 </div>
               </div>
               <button
                 onClick={() => setEscalateTargetAlert(null)}
+                aria-label="Close escalation dialog"
                 className="text-txt-muted hover:text-txt-primary p-1 cursor-pointer"
               >
                 <i className="ti ti-x" />
@@ -1327,7 +1364,15 @@ export const AlertFeedView: React.FC = () => {
 
       {/* SHA-256 Hash-Chain Integrity Modal */}
       {showLedgerModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/30 backdrop-blur-md p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="ledger-modal-title"
+          onClick={e => {
+            if (e.target === e.currentTarget) setShowLedgerModal(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/30 backdrop-blur-md p-4"
+        >
           <SpatialOverlay className="ui-dialog spatial-glass-overlay w-full max-w-[660px] max-h-[92vh] flex flex-col overflow-hidden text-txt-primary">
             <div className="flex items-center justify-between px-5 py-3.5 border-b border-border-subtle shrink-0">
               <div className="flex items-center gap-2.5">
@@ -1335,7 +1380,7 @@ export const AlertFeedView: React.FC = () => {
                   className={`ti ${ledgerResult?.intact ? 'ti-shield-check text-status-success' : 'ti-shield-exclamation text-status-danger'} text-lg`}
                   aria-hidden="true"
                 />
-                <div className="text-sm font-bold font-display text-txt-primary">Cryptographic Ledger Integrity</div>
+                <div id="ledger-modal-title" className="text-sm font-bold font-display text-txt-primary">Cryptographic Ledger Integrity</div>
               </div>
               <button
                 onClick={() => setShowLedgerModal(false)}

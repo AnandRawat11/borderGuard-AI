@@ -29,7 +29,7 @@ export const Sidebar: React.FC = () => {
   } = useApp();
 
   const criticalCount = alerts.filter(a => a.sev === 'high' && !a.reviewed).length;
-  const isAdmin = currentUser?.role === 'admin';
+  const isAdmin = Boolean(currentUser?.accessToken) && currentUser?.role === 'admin';
 
   useEffect(() => {
     if (!mobileMenuOpen) return;
@@ -66,6 +66,12 @@ export const Sidebar: React.FC = () => {
 
   const isAdvancedActive = advancedNav.some(item => item.id === currentPage);
   const [showAdvancedNav, setShowAdvancedNav] = useState<boolean>(isAdvancedActive);
+
+  useEffect(() => {
+    if (isAdvancedActive) {
+      setShowAdvancedNav(true);
+    }
+  }, [isAdvancedActive]);
 
   const renderSectionHeader = (title: string) =>
     (!sidebarCollapsed || mobileMenuOpen) ? (
@@ -119,8 +125,8 @@ export const Sidebar: React.FC = () => {
           )}
           {!isExpanded && (item.count ?? 0) > 0 && !item.isLive && (
             <span
-              className={`absolute -top-1 -right-1.5 min-w-[14px] h-[14px] px-0.5 rounded-full text-white font-bold text-[8px] flex items-center justify-center ring-2 ring-surface ${
-                badgeStyle === 'warn' ? 'bg-amber-500' : 'bg-primary text-primary-text'
+              className={`absolute -top-1 -right-1.5 min-w-[14px] h-[14px] px-0.5 rounded-full font-bold text-[8px] flex items-center justify-center ring-2 ring-surface ${
+                badgeStyle === 'warn' ? 'bg-amber-600 text-white' : 'bg-primary text-primary-text'
               }`}
             >
               {item.count}

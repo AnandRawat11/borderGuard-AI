@@ -38,7 +38,7 @@ export const AlertsPanel: React.FC<AlertsPanelProps> = ({ onCollapse }) => {
   ];
 
   return (
-    <div className="spatial-glass-nav w-full md:w-[320px] md:min-w-[320px] min-h-[200px] md:min-h-0 md:h-auto border-t md:border-t-0 md:border-l border-border-default flex flex-col overflow-hidden select-none">
+    <div className="spatial-glass-nav w-full max-h-[42vh] md:max-h-none md:w-[320px] md:min-w-[320px] min-h-[180px] md:min-h-0 md:h-auto border-t md:border-t-0 md:border-l border-border-default flex flex-col overflow-hidden select-none shrink-0">
       {/* Header */}
       <div className="p-3 px-3.5 pb-2.5 border-b border-border-subtle shrink-0">
         <div className="flex items-center justify-between gap-2 mb-2">

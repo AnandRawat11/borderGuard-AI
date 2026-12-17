@@ -261,20 +261,29 @@ class TemporalWeaponVerifier:
         # 2. Optional secondary classification
         sec_result: Optional[SecondaryClassificationResult] = None
         secondary_classifier = get_secondary_classifier()
-        if secondary_classifier.is_available() and frame_bgr is not None and frame_bgr.size > 0:
-            h, w = frame_bgr.shape[:2]
-            bx, by, bw, bh = resolved_box
-            # Ensure pixel coordinates
-            if bw <= 1.0 and bh <= 1.0:
-                px1, py1 = int(bx * w), int(by * h)
-                px2, py2 = int((bx + bw) * w), int((by + bh) * h)
-            else:
-                px1, py1, px2, py2 = int(bx), int(by), int(bx + bw), int(by + bh)
-            px1, py1 = max(0, px1), max(0, py1)
-            px2, py2 = min(w, px2), min(h, py2)
-            if px2 > px1 and py2 > py1:
-                crop = frame_bgr[py1:py2, px1:px2]
-                sec_result = secondary_classifier.classify_crop(crop)
+        if secondary_classifier.is_available():
+            decoded_bgr = frame_bgr
+            if decoded_bgr is None and frame_bytes:
+                try:
+                    import cv2
+                    nparr = np.frombuffer(frame_bytes, np.uint8)
+                    decoded_bgr = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+                except Exception:
+                    decoded_bgr = None
+            if decoded_bgr is not None and decoded_bgr.size > 0:
+                h, w = decoded_bgr.shape[:2]
+                bx, by, bw, bh = resolved_box
+                # Ensure pixel coordinates
+                if bw <= 1.0 and bh <= 1.0 and max(bx + bw, by + bh) <= 1.05:
+                    px1, py1 = int(bx * w), int(by * h)
+                    px2, py2 = int((bx + bw) * w), int((by + bh) * h)
+                else:
+                    px1, py1, px2, py2 = int(bx), int(by), int(bx + bw), int(by + bh)
+                px1, py1 = max(0, px1), max(0, py1)
+                px2, py2 = min(w, px2), min(h, py2)
+                if px2 > px1 and py2 > py1:
+                    crop = decoded_bgr[py1:py2, px1:px2]
+                    sec_result = secondary_classifier.classify_crop(crop)
 
         # 3. Add to rolling evidence
         history.add_detection(resolved_class, confidence, resolved_box, now, secondary_result=sec_result)

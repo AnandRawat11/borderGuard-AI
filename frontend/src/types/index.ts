@@ -47,6 +47,7 @@ export interface Alert {
   reviewed: boolean;
   state: AlertState;
   provenance: AlertProvenance;
+  modelVersion?: string;
   ruleId?: string;
   ruleVersion?: string;
   sourceFrameTime?: Date | string;
@@ -83,6 +84,7 @@ export interface AlertEscalationRecord {
 
 export interface FenceRule {
   id: string;
+  siteId?: string;
   cameraId: string;
   name: string;
   ruleType: 'tripwire' | 'polygon_zone' | 'loiter_zone';
@@ -133,6 +135,7 @@ export interface DetectionBox {
   score?: number;
   class?: string;
   trackId?: string;
+  subjectName?: string;
   provenance?: string;
   friendly?: boolean;
 }

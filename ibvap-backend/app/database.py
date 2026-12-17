@@ -32,8 +32,6 @@ def _normalize_database_url(raw_url: str) -> str:
                     password = password.replace("@", "%40")
                 userinfo = f"{user}:{password}"
             authority = f"{userinfo}@{hostport}"
-        if ".pooler.supabase.com:5432" in authority.lower():
-            authority = authority.replace(":5432", ":6543")
         if (".supabase.co" in authority.lower() or ".pooler.supabase.com" in authority.lower()) and "sslmode=" not in path_part.lower():
             sep = "&" if "?" in path_part else "?"
             path_part = f"{path_part}{sep}sslmode=require"
@@ -110,6 +108,12 @@ def ensure_schema_compatibility() -> None:
             if "email" not in user_columns:
                 connection.execute(text("ALTER TABLE users ADD COLUMN email VARCHAR(255)"))
                 connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_email ON users (email)"))
+
+        if connection.dialect.name == "postgresql":
+            if "audit_log" in table_names:
+                connection.execute(text("ALTER TABLE audit_log ALTER COLUMN site_id DROP NOT NULL"))
+            if "evidence_assets" in table_names:
+                connection.execute(text("ALTER TABLE evidence_assets ALTER COLUMN camera_id DROP NOT NULL"))
 
         if "alerts" not in table_names:
             return
