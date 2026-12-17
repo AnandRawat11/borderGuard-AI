@@ -1063,15 +1063,22 @@ export const api = {
     if (token) headers['Authorization'] = `Bearer ${token}`;
     const formData = new FormData();
     formData.append('file', file);
-    const res = await fetch(`${API_BASE}${WATCHLIST_API_PATH}/${encodeURIComponent(siteId)}/watchlist/match`, {
-      method: 'POST',
-      headers,
-      body: formData,
-    });
-    if (!res.ok) {
-      throw new Error(`Watchlist match failed (HTTP ${res.status})`);
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 9000) : null;
+    try {
+      const res = await fetch(`${API_BASE}${WATCHLIST_API_PATH}/${encodeURIComponent(siteId)}/watchlist/match`, {
+        method: 'POST',
+        headers,
+        body: formData,
+        signal: controller?.signal,
+      });
+      if (!res.ok) {
+        throw new Error(`Watchlist match failed (HTTP ${res.status})`);
+      }
+      return res.json();
+    } finally {
+      if (timeoutId !== null) clearTimeout(timeoutId);
     }
-    return res.json();
   },
 
   // Short aliases keep the client vocabulary convenient for callers while the

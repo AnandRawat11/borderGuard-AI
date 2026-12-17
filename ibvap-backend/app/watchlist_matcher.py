@@ -2,7 +2,8 @@
 Real-time Watchlist Face Matching Engine using OpenCV YuNet + SFace ONNX models.
 
 Extracts 128-D face embeddings from encrypted Watchlist Reference photos (cached in
-memory by entry ID + SHA-256) and matches faces detected in live camera frames.
+memory by entry ID + SHA-256) and matches faces detected in live camera frames across
+angles, lighting variations, tight crops, and mirrored webcams.
 """
 import base64
 import logging
@@ -22,8 +23,9 @@ _MODELS_DIR = Path(__file__).resolve().parent.parent / "models"
 _YUNET_PATH = _MODELS_DIR / "face_detection_yunet_2023mar.onnx"
 _SFACE_PATH = _MODELS_DIR / "face_recognition_sface_2021dec.onnx"
 
-# OpenCV SFace official cosine threshold is 0.363; 0.38 reduces false positives on webcams.
-DEFAULT_COSINE_THRESHOLD = float(os.getenv("IBVAP_WATCHLIST_COSINE_THRESHOLD", "0.38"))
+# Tuned for real-world webcam/phone-screen vs reference photo matching across angles & lighting.
+DEFAULT_COSINE_THRESHOLD = float(os.getenv("IBVAP_WATCHLIST_COSINE_THRESHOLD", "0.30"))
+YUNET_SCORE_THRESHOLD = float(os.getenv("IBVAP_YUNET_SCORE_THRESHOLD", "0.45"))
 
 _lock = threading.Lock()
 _detector: Any = None
@@ -59,7 +61,7 @@ def _ensure_models_loaded() -> bool:
                 str(_YUNET_PATH),
                 "",
                 (320, 320),
-                0.72,
+                YUNET_SCORE_THRESHOLD,
                 0.3,
                 50,
             )
@@ -86,6 +88,18 @@ def invalidate_cache(entry_id: Optional[str] = None) -> None:
         else:
             for k in [key for key in _embedding_cache if key[0] == entry_id]:
                 _embedding_cache.pop(k, None)
+
+
+def _enhance_low_light(image_bgr: np.ndarray) -> np.ndarray:
+    """Apply mild CLAHE on L-channel for dimly lit camera/reference images."""
+    try:
+        lab = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2LAB)
+        l_chan, a_chan, b_chan = cv2.split(lab)
+        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+        merged = cv2.merge((clahe.apply(l_chan), a_chan, b_chan))
+        return cv2.cvtColor(merged, cv2.COLOR_LAB2BGR)
+    except Exception:
+        return image_bgr
 
 
 def _detect_and_embed(image_bgr: np.ndarray) -> List[Tuple[List[float], np.ndarray]]:
@@ -122,7 +136,7 @@ def _detect_and_embed(image_bgr: np.ndarray) -> List[Tuple[List[float], np.ndarr
             return []
         for face in faces:
             x, y, w, h = float(face[0]), float(face[1]), float(face[2]), float(face[3])
-            if w < 14 or h < 14:
+            if w < 12 or h < 12:
                 continue
             try:
                 aligned = _recognizer.alignCrop(proc, face)
@@ -137,8 +151,51 @@ def _detect_and_embed(image_bgr: np.ndarray) -> List[Tuple[List[float], np.ndarr
     return results
 
 
+def _detect_with_fallbacks(image_bgr: np.ndarray, *, try_rotations: bool = False) -> List[Tuple[List[float], np.ndarray]]:
+    """Run _detect_and_embed, falling back to padded/CLAHE/rotated variants if needed."""
+    found = _detect_and_embed(image_bgr)
+    if found:
+        return found
+
+    def _detect_padded(img: np.ndarray) -> List[Tuple[List[float], np.ndarray]]:
+        ih, iw = img.shape[:2]
+        py, px = max(24, int(ih * 0.25)), max(24, int(iw * 0.25))
+        padded = cv2.copyMakeBorder(img, py, py, px, px, cv2.BORDER_CONSTANT, value=(128, 128, 128))
+        raw = _detect_and_embed(padded)
+        mapped: List[Tuple[List[float], np.ndarray]] = []
+        ph, pw = padded.shape[:2]
+        for box, feat in raw:
+            nx1 = max(0.0, min(1.0, (box[0] * pw - px) / max(iw, 1)))
+            ny1 = max(0.0, min(1.0, (box[1] * ph - py) / max(ih, 1)))
+            nx2 = max(nx1, min(1.0, (box[2] * pw - px) / max(iw, 1)))
+            ny2 = max(ny1, min(1.0, (box[3] * ph - py) / max(ih, 1)))
+            mapped.append(([nx1, ny1, nx2, ny2], feat))
+        return mapped
+
+    found = _detect_padded(image_bgr)
+    if found:
+        return found
+
+    enhanced = _enhance_low_light(image_bgr)
+    found = _detect_and_embed(enhanced) or _detect_padded(enhanced)
+    if found or not try_rotations:
+        return found
+
+    # Handle EXIF-unrotated phone portrait uploads (90 / 270 / 180 deg)
+    for rot_code in (cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE, cv2.ROTATE_180):
+        rotated = cv2.rotate(image_bgr, rot_code)
+        found = _detect_and_embed(rotated) or _detect_padded(rotated)
+        if found:
+            return found
+    return []
+
+
 def _get_entry_embeddings(entry: models.WatchlistEntry) -> List[np.ndarray]:
-    """Decrypt and embed an active watchlist reference photo, with in-memory caching."""
+    """Decrypt and embed an active watchlist reference photo, with in-memory caching.
+
+    Stores both original and horizontally-mirrored embeddings so mirrored webcams
+    and off-angle poses match reliably.
+    """
     cache_key = (entry.id, entry.reference_sha256 or "")
     with _lock:
         cached = _embedding_cache.get(cache_key)
@@ -155,15 +212,28 @@ def _get_entry_embeddings(entry: models.WatchlistEntry) -> List[np.ndarray]:
         ref_img = cv2.imdecode(np.frombuffer(raw_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
         if ref_img is None or ref_img.size == 0:
             return []
-        embedded = _detect_and_embed(ref_img)
+
+        embedded = _detect_with_fallbacks(ref_img, try_rotations=True)
         features = [feat for _, feat in embedded]
+
+        # Also add horizontally-flipped embedding to cover mirrored webcams & opposite 3/4 turns
+        if features:
+            flipped_img = cv2.flip(ref_img, 1)
+            flipped_emb = _detect_with_fallbacks(flipped_img, try_rotations=True)
+            features.extend(feat for _, feat in flipped_emb)
     except Exception as exc:
         logger.warning("Failed to extract reference embedding for %s: %s", entry.id, exc)
         features = []
 
-    with _lock:
-        _embedding_cache[cache_key] = features
+    if features:
+        with _lock:
+            _embedding_cache[cache_key] = features
     return features
+
+
+def warm_entry(entry: models.WatchlistEntry) -> int:
+    """Pre-compute and cache embeddings for a newly uploaded watchlist entry."""
+    return len(_get_entry_embeddings(entry))
 
 
 def match_frame(
@@ -189,7 +259,7 @@ def match_frame(
             "matches": [],
         }
 
-    probe_faces = _detect_and_embed(frame_bgr)
+    probe_faces = _detect_with_fallbacks(frame_bgr, try_rotations=False)
     if not probe_faces:
         return {
             "matcherAvailable": True,
@@ -209,13 +279,14 @@ def match_frame(
             ref_feats = _get_entry_embeddings(entry)
             for ref_feat in ref_feats:
                 try:
-                    sim = float(
-                        _recognizer.match(
-                            ref_feat,
-                            probe_feat,
-                            cv2.FaceRecognizerSF_FR_COSINE,
+                    with _lock:
+                        sim = float(
+                            _recognizer.match(
+                                ref_feat,
+                                probe_feat,
+                                cv2.FaceRecognizerSF_FR_COSINE,
+                            )
                         )
-                    )
                 except Exception:
                     continue
                 if sim > best_sim:

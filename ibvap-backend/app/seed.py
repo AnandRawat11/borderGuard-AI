@@ -31,11 +31,6 @@ INITIAL_CAMS = [
 ]
 
 INITIAL_FENCE_RULES = [
-    dict(id="rule-cam1-01", site_id="site-alpha", camera_id="cam-1", name="North Fence Tripwire",
-         rule_type="tripwire", direction="bidirectional",
-         coordinates=[[10.0, 70.0], [90.0, 70.0]],
-         target_classes=["person", "car", "truck", "motorcycle"],
-         severity="high", enabled=True, cooldown_seconds=10),
     dict(id="rule-cam2-01", site_id="site-alpha", camera_id="cam-2", name="Gate Entry Zone",
          rule_type="polygon_zone", direction="entry",
          coordinates=[[20.0, 40.0], [80.0, 40.0], [85.0, 90.0], [15.0, 90.0]],
@@ -103,6 +98,21 @@ def run_seed(db: Session):
         db.flush()
 
         # 3. Fence rules depend on both sites and cameras.
+        # Disable legacy auto-seeded cam-1 webcam tripwire if present from an earlier deploy
+        # so the local/laptop webcam doesn't show an unwanted perimeter line unless configured by user.
+        legacy_webcam_rule = (
+            db.query(models.FenceRule)
+            .filter(
+                models.FenceRule.id == "rule-cam1-01",
+                models.FenceRule.camera_id == "cam-1",
+                models.FenceRule.name == "North Fence Tripwire",
+                models.FenceRule.enabled == True,
+            )
+            .first()
+        )
+        if legacy_webcam_rule:
+            legacy_webcam_rule.enabled = False
+
         existing_rule_ids = {row[0] for row in db.query(models.FenceRule.id).all()}
         for r in INITIAL_FENCE_RULES:
             if r["id"] not in existing_rule_ids:

@@ -89,6 +89,54 @@ class TestSeedIdempotencyAndFKIntegrity(unittest.TestCase):
 
             rules = {r.id: r for r in db.query(models.FenceRule).all()}
             self.assertEqual(set(rules.keys()), {r["id"] for r in seed.INITIAL_FENCE_RULES})
+            self.assertNotIn("rule-cam1-01", rules)
+        finally:
+            db.close()
+
+    def test_legacy_seeded_cam1_tripwire_is_disabled_on_upgrade(self):
+        Session = _make_fk_enforced_session()
+        db = Session()
+        try:
+            db.add(models.Site(id="site-alpha", name="Alpha", region="North", timezone="UTC", retention_days=90))
+            db.flush()
+            db.add(models.Camera(id="cam-1", site_id="site-alpha", name="CAM-01", location="Laptop", online=True, priority="High"))
+            db.flush()
+            db.add(models.FenceRule(
+                id="rule-cam1-01",
+                site_id="site-alpha",
+                camera_id="cam-1",
+                name="North Fence Tripwire",
+                rule_type="tripwire",
+                direction="bidirectional",
+                coordinates=[[10.0, 70.0], [90.0, 70.0]],
+                target_classes=["person"],
+                severity="high",
+                enabled=True,
+                cooldown_seconds=10,
+            ))
+            db.add(models.FenceRule(
+                id="rule-cam1-custom",
+                site_id="site-alpha",
+                camera_id="cam-1",
+                name="Custom User Fence",
+                rule_type="tripwire",
+                direction="bidirectional",
+                coordinates=[[10.0, 80.0], [90.0, 20.0]],
+                target_classes=["person"],
+                severity="high",
+                enabled=True,
+                cooldown_seconds=15,
+            ))
+            db.commit()
+
+            with patch.dict(os.environ, {"IBVAP_ENV": "production", "IBVAP_SEED_DEMO_ALERTS": "false"}):
+                seed.run_seed(db)
+
+            legacy = db.get(models.FenceRule, "rule-cam1-01")
+            custom = db.get(models.FenceRule, "rule-cam1-custom")
+            self.assertIsNotNone(legacy)
+            self.assertFalse(legacy.enabled)
+            self.assertTrue(custom.enabled)
         finally:
             db.close()
 

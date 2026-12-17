@@ -68,6 +68,7 @@ export const WatchlistPage: React.FC = () => {
       } else {
         setReferenceOnly(response.referenceOnly || response.entries.some(entry => entry.referenceOnly));
       }
+      void refreshWatchlist?.();
     } catch (err: any) {
       setError(err?.message || 'Watchlist references could not be loaded.');
     } finally {

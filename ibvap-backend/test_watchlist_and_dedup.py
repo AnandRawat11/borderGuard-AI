@@ -289,9 +289,10 @@ class TestWatchlistAndDedup(unittest.TestCase):
         vec_diff = -vec_same
 
         probe_upload = self._upload(raw, content_type="image/png", filename="frame.png")
-        with patch.object(watchlist_matcher, "_detect_and_embed", side_effect=[
+        with patch.object(watchlist_matcher, "_detect_with_fallbacks", side_effect=[
             [([0.1, 0.1, 0.4, 0.5], vec_same)],  # probe frame
-            [([0.1, 0.1, 0.4, 0.5], vec_same)],  # reference embedding
+            [([0.1, 0.1, 0.4, 0.5], vec_same)],  # reference embedding (original)
+            [([0.1, 0.1, 0.4, 0.5], vec_same)],  # reference embedding (flipped)
         ]):
             matched = asyncio.run(
                 main.match_watchlist_frame("site-alpha", probe_upload, self.db, self.user_payload)
@@ -304,14 +305,36 @@ class TestWatchlistAndDedup(unittest.TestCase):
 
         watchlist_matcher.invalidate_cache(created.id)
         probe_upload_2 = self._upload(raw, content_type="image/png", filename="frame2.png")
-        with patch.object(watchlist_matcher, "_detect_and_embed", side_effect=[
+        with patch.object(watchlist_matcher, "_detect_with_fallbacks", side_effect=[
             [([0.1, 0.1, 0.4, 0.5], vec_diff)],
+            [([0.1, 0.1, 0.4, 0.5], vec_same)],
             [([0.1, 0.1, 0.4, 0.5], vec_same)],
         ]):
             unmatched = asyncio.run(
                 main.match_watchlist_frame("site-alpha", probe_upload_2, self.db, self.user_payload)
             )
         self.assertEqual(unmatched["matches"], [])
+
+    def test_watchlist_rotated_reference_and_mirrored_probe_match(self):
+        from app import watchlist_matcher
+
+        sample_img = np.zeros((160, 160, 3), dtype=np.uint8)
+        ok, enc = cv2.imencode(".jpg", sample_img)
+        self.assertTrue(ok)
+        raw = enc.tobytes()
+
+        upload = self._upload(raw, content_type="image/jpeg", filename="rotated.jpg")
+        with patch.object(main, "detect_reference_faces", return_value=[[20, 20, 60, 60]]):
+            with patch.object(watchlist_matcher, "_detect_with_fallbacks", return_value=[([0.2, 0.2, 0.6, 0.7], np.ones((1, 128), dtype=np.float32))]):
+                created = asyncio.run(
+                    main.add_watchlist_reference(
+                        "site-alpha", upload, "Sideways Subject", None, self.db, self.user_payload
+                    )
+                )
+        entry = self.db.query(models.WatchlistEntry).filter(models.WatchlistEntry.id == created.id).one()
+        cached = watchlist_matcher._get_entry_embeddings(entry)
+        self.assertGreaterEqual(len(cached), 2)
+        watchlist_matcher.invalidate_cache(created.id)
 
 
 if __name__ == "__main__":

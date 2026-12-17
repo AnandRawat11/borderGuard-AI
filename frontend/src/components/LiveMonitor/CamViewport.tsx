@@ -22,6 +22,7 @@ interface LiveCameraStageProps {
   webcamError: string | null;
   timeStamp: string;
   compact?: boolean;
+  watchlistCount?: number;
   frozenFrameUrl?: string | null;
   analysisBoxes?: DetectionBox[];
   analysisResult?: SingleFrameAnalysis | null;
@@ -54,6 +55,7 @@ const LiveCameraStage: React.FC<LiveCameraStageProps> = ({
   webcamError,
   timeStamp,
   compact = false,
+  watchlistCount = 0,
   frozenFrameUrl,
   analysisBoxes = [],
   analysisResult,
@@ -362,6 +364,11 @@ const LiveCameraStage: React.FC<LiveCameraStageProps> = ({
               camFenceState === 'breach' ? 'bg-rose-400 animate-ping' : 'bg-emerald-400 animate-pulse'
             }`} />
             <span className="truncate">{tileCam.name}</span>
+            {!compact && watchlistCount > 0 && (
+              <span className="ml-1 px-1.5 py-0.2 rounded bg-rose-500/20 text-[9px] text-rose-200 border border-rose-400/30 shrink-0">
+                Watchlist ({watchlistCount})
+              </span>
+            )}
             {compact && boxes.length > 0 && (
               <span className="ml-1 px-1.5 py-0.2 rounded bg-white/15 text-[9px] text-emerald-300 shrink-0">
                 {boxes.length} obj
@@ -493,6 +500,7 @@ export const CamViewport: React.FC<CamViewportProps> = ({ alertsCollapsed = fals
     streamUrls,
     streamGrants,
     metrics,
+    watchlistEntries,
     backendConnected,
     apiAvailable,
     demoMode,
@@ -1172,6 +1180,7 @@ export const CamViewport: React.FC<CamViewportProps> = ({ alertsCollapsed = fals
                     webcamError={webcamError}
                     timeStamp={timeStamp}
                     compact
+                    watchlistCount={(watchlistEntries || []).filter(e => e.active).length}
                     onStartWebcam={startWebcam}
                     onRegisterElement={registerCameraElement}
                     primaryVideoRef={videoRef}
@@ -1202,6 +1211,7 @@ export const CamViewport: React.FC<CamViewportProps> = ({ alertsCollapsed = fals
             isHardwareWebcam={isHardwareWebcam}
             webcamError={webcamError}
             timeStamp={timeStamp}
+            watchlistCount={(watchlistEntries || []).filter(e => e.active).length}
             frozenFrameUrl={frozenFrameUrl}
             analysisBoxes={analysisBoxes}
             analysisResult={analysisResult}

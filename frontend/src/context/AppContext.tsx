@@ -581,19 +581,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         token = undefined;
       }
 
+      const siteId = activeSiteIdRef.current;
       const pingStart = performance.now();
-      const [camsRes, alertsRes, metricsRes, readyRes, fenceRulesRes] = await Promise.all([
+      const [camsRes, alertsRes, metricsRes, readyRes, fenceRulesRes, watchlistRes] = await Promise.all([
         api.getCameras(token).catch(() => null),
         api.getAlerts(undefined, token).catch(() => null),
         api.getMetrics(token).catch(() => null),
         api.getReadiness().catch(() => null),
-        api.getFenceRules(undefined, token).catch(() => null)
+        api.getFenceRules(undefined, token).catch(() => null),
+        token ? api.getWatchlist(siteId, token).catch(() => null) : Promise.resolve(null),
       ]);
       if (!mountedRef.current) return;
       setLatencyPingMs(Math.round(performance.now() - pingStart));
       const nowAvailable = Boolean(camsRes || alertsRes || metricsRes || readyRes);
       wasApiAvailableRef.current = nowAvailable;
       setApiAvailable(nowAvailable);
+      if (watchlistRes && Array.isArray(watchlistRes.entries)) {
+        setWatchlistEntries(watchlistRes.entries);
+        watchlistEntriesRef.current = watchlistRes.entries;
+      }
       if (fenceRulesRes) {
         setFenceRules(fenceRulesRes);
         fenceRulesRef.current = fenceRulesRes;
@@ -621,6 +627,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     void loadBackend();
   }, [currentUser?.accessToken, loadBackend]);
+
+  useEffect(() => {
+    if (currentUser?.accessToken && (currentPage === 'monitor' || currentPage === 'camgrid')) {
+      void refreshWatchlist();
+    }
+  }, [currentPage, currentUser?.accessToken, refreshWatchlist]);
 
   // Browser media elements and native WebSockets cannot set Authorization
   // headers. Refresh narrowly scoped grants before they expire instead of
@@ -1209,18 +1221,128 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const camState = getPerCamState(detectionCam.id);
         isProcessing = true;
         try {
+          // Preserve native source aspect ratio (e.g. 4:3 webcams vs 16:9 streams) so faces & objects are never squished
+          const natW = (sourceEl as HTMLVideoElement).videoWidth || (sourceEl as HTMLImageElement).naturalWidth || 640;
+          const natH = (sourceEl as HTMLVideoElement).videoHeight || (sourceEl as HTMLImageElement).naturalHeight || 360;
+          const cw = 640;
+          const ch = Math.max(240, Math.min(640, Math.round((cw * natH) / Math.max(natW, 1))));
+          if (offscreenCanvas.width !== cw || offscreenCanvas.height !== ch) {
+            offscreenCanvas.width = cw;
+            offscreenCanvas.height = ch;
+          }
+
           // Render current video frame to fast offscreen canvas
           try {
-            offscreenCtx.drawImage(sourceEl, 0, 0, 640, 360);
+            offscreenCtx.drawImage(sourceEl, 0, 0, cw, ch);
           } catch {
             return; // Skip tick if transient cross-origin or decode issue occurs
+          }
+
+          const nowMsLoop = Date.now();
+          const osdMetaLoop = {
+            camName: detectionCam.name,
+            location: detectionCam.location,
+            geo: detectionCam.geo,
+            timestamp: new Date().toLocaleString('en-GB')
+          };
+
+          // 0. Live Watchlist Reference Face Matching (runs independently so !model / throttle never blocks it)
+          const hasActiveWatchlist = watchlistEntriesRef.current.some(e => e.active);
+          if (
+            hasActiveWatchlist &&
+            accessTokenRef.current &&
+            !camState.watchlistInFlight &&
+            (nowMsLoop - camState.lastWatchlistCheckAt >= 900)
+          ) {
+            camState.watchlistInFlight = true;
+            camState.lastWatchlistCheckAt = nowMsLoop;
+            const probeTargetCam = detectionCam;
+            const probeSourceEl = sourceEl;
+            const probeOsd = { ...osdMetaLoop };
+            const probeSiteId = activeSiteIdRef.current;
+            const probeToken = accessTokenRef.current;
+
+            offscreenCanvas.toBlob(
+              blob => {
+                if (!blob) {
+                  camState.watchlistInFlight = false;
+                  return;
+                }
+                const probeFile = new File([blob], `${probeTargetCam.id}_watchlist.jpg`, { type: 'image/jpeg' });
+                api
+                  .matchWatchlistFrame(probeFile, probeSiteId, probeToken)
+                  .then(res => {
+                    if (disposed || !res?.matches?.length) return;
+                    const matchedAt = Date.now();
+                    const matchedBoxes: Array<{ box: DetectionBox; expiresAt: number }> = res.matches.map(m => {
+                      const [nx1, ny1, nx2, ny2] = m.normalizedBox;
+                      return {
+                        expiresAt: matchedAt + 2600,
+                        box: {
+                          left: Math.max(0, nx1 * 100),
+                          top: Math.max(0, ny1 * 100),
+                          w: Math.max(4, (nx2 - nx1) * 100),
+                          h: Math.max(5, (ny2 - ny1) * 100),
+                          label: `MOST WANTED: ${m.label.toUpperCase()} (${m.confidence}%)`,
+                          subjectName: m.label,
+                          watch: true,
+                          score: m.confidence / 100,
+                          class: 'watchlist',
+                        },
+                      };
+                    });
+                    camState.activeWatchlistBoxes = matchedBoxes;
+                    const baseNonWl = (cameraDetectionsRef.current[probeTargetCam.id] || []).filter(b => b.class !== 'watchlist');
+                    const mergedWithWl = [...baseNonWl, ...matchedBoxes.map(b => b.box)];
+                    cameraDetectionsRef.current = {
+                      ...cameraDetectionsRef.current,
+                      [probeTargetCam.id]: mergedWithWl,
+                    };
+                    setCameraDetections(prev => ({ ...prev, [probeTargetCam.id]: mergedWithWl }));
+                    if (probeTargetCam.id === activeCamIdRef.current) {
+                      setLiveDetections(mergedWithWl);
+                    }
+
+                    if (!armedRef.current) return;
+                    for (const match of res.matches) {
+                      const lastAlertAt = camState.watchlistCooldowns.get(match.entryId) || 0;
+                      if (matchedAt - lastAlertAt < ALERT_COOLDOWN_MS) continue;
+                      camState.watchlistCooldowns.set(match.entryId, matchedAt);
+                      const snap = captureFrameWithBoxes(probeSourceEl, mergedWithWl, probeOsd);
+                      const wlAlert = mkAlert(
+                        'watchlist',
+                        probeTargetCam.id,
+                        0,
+                        `Most Wanted Match: ${match.label} detected on ${probeTargetCam.name} (${match.confidence}% match)`,
+                        false,
+                        snap,
+                        match.confidence,
+                        'detector',
+                        probeTargetCam,
+                        match.entryId,
+                        'verified_ai',
+                        1
+                      );
+                      wlAlert.sev = 'high';
+                      addAlertRef.current(wlAlert);
+                    }
+                  })
+                  .catch(() => {
+                    // Silent non-blocking failure so object detection loop remains unaffected
+                  })
+                  .finally(() => {
+                    camState.watchlistInFlight = false;
+                  });
+              },
+              'image/jpeg',
+              0.82
+            );
           }
 
           let predictions: Array<{ class: string; score: number; bbox: [number, number, number, number] }> = [];
           if (model) {
             setDetectorEngine('COCO-SSD (WebGL)');
-            // Balanced pre-filter (0.28) eliminates noisy wall/background proposals before class gating
-            predictions = (await model.detect(offscreenCanvas, 15, 0.28)) as any;
+            predictions = (await model.detect(offscreenCanvas, 15, 0.25)) as any;
           } else if (apiAvailableRef.current) {
             // Lazy retry loading WebGL COCO-SSD up to 3 times if initial fetch failed
             const nowWall = Date.now();
@@ -1253,7 +1375,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               return {
                 class: d.className.toLowerCase(),
                 score: d.confidence,
-                bbox: [nx1 * 640, ny1 * 360, (nx2 - nx1) * 640, (ny2 - ny1) * 360],
+                bbox: [nx1 * cw, ny1 * ch, (nx2 - nx1) * cw, (ny2 - ny1) * ch],
               };
             });
           } else {
@@ -1288,18 +1410,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const isDirectKnife = ['knife', 'scissors', 'dagger', 'sword'].includes(p.class);
             const isCandidateWeapon = isFirearm || isDirectKnife || (p.class === 'baseball bat');
 
-            const minScore = isCandidateWeapon ? 0.30 : (isPerson ? 0.52 : 0.42);
+            const minScore = isCandidateWeapon ? 0.30 : (isPerson ? 0.45 : 0.33);
             if (p.score < minScore) continue;
 
             const [bx, by, bw, bh] = p.bbox;
-            const rawLeft = Math.max(0, (bx / 640) * 100);
-            const rawTop = Math.max(0, (by / 360) * 100);
-            const rawW = Math.min(100 - rawLeft, (bw / 640) * 100);
-            const rawH = Math.min(100 - rawTop, (bh / 360) * 100);
+            const rawLeft = Math.max(0, (bx / cw) * 100);
+            const rawTop = Math.max(0, (by / ch) * 100);
+            const rawW = Math.min(100 - rawLeft, (bw / cw) * 100);
+            const rawH = Math.min(100 - rawTop, (bh / ch) * 100);
 
             if (rawW < 2.5 || rawH < 3.5) continue;
             const areaPct = rawW * rawH;
-            if ((rawW > 86 && rawH > 86) || (areaPct > 7200 && p.score < 0.76)) continue;
+            if (areaPct > 8600 && p.score < 0.50) continue;
             const aspect = rawW / Math.max(rawH, 0.1);
             if (isPerson && (aspect > 3.2 || (rawW > 65 && rawH < 25)) && p.score < 0.72) continue;
 
@@ -1444,106 +1566,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
 
           const isSystemArmed = armedRef.current;
-
-          // 0. Live Watchlist Reference Face Matching (non-blocking, throttled per camera)
-          const hasActiveWatchlist = watchlistEntriesRef.current.some(e => e.active);
-          const hasFaceCandidate =
-            Boolean(pPerson) ||
-            boxes.length > 0 ||
-            isWebcamCapable(detectionCam) ||
-            Boolean(localVideoUrlsRef.current[detectionCam.id]);
-          if (
-            hasFaceCandidate &&
-            hasActiveWatchlist &&
-            apiAvailableRef.current &&
-            accessTokenRef.current &&
-            !camState.watchlistInFlight &&
-            (nowMs - camState.lastWatchlistCheckAt >= 1000)
-          ) {
-            camState.watchlistInFlight = true;
-            camState.lastWatchlistCheckAt = nowMs;
-            const probeTargetCam = detectionCam;
-            const probeSourceEl = sourceEl;
-            const probeBaseBoxes = [...boxes];
-            const probeOsd = { ...osdMeta };
-            const probeSiteId = activeSiteIdRef.current;
-            const probeToken = accessTokenRef.current;
-
-            offscreenCanvas.toBlob(
-              blob => {
-                if (!blob) {
-                  camState.watchlistInFlight = false;
-                  return;
-                }
-                const probeFile = new File([blob], `${probeTargetCam.id}_watchlist.jpg`, { type: 'image/jpeg' });
-                api
-                  .matchWatchlistFrame(probeFile, probeSiteId, probeToken)
-                  .then(res => {
-                    if (disposed || !res?.matches?.length) return;
-                    const matchedAt = Date.now();
-                    const matchedBoxes: Array<{ box: DetectionBox; expiresAt: number }> = res.matches.map(m => {
-                      const [nx1, ny1, nx2, ny2] = m.normalizedBox;
-                      return {
-                        expiresAt: matchedAt + 2000,
-                        box: {
-                          left: Math.max(0, nx1 * 100),
-                          top: Math.max(0, ny1 * 100),
-                          w: Math.max(4, (nx2 - nx1) * 100),
-                          h: Math.max(5, (ny2 - ny1) * 100),
-                          label: `MOST WANTED: ${m.label.toUpperCase()} (${m.confidence}%)`,
-                          subjectName: m.label,
-                          watch: true,
-                          score: m.confidence / 100,
-                          class: 'watchlist',
-                        },
-                      };
-                    });
-                    camState.activeWatchlistBoxes = matchedBoxes;
-                    const mergedWithWl = [...probeBaseBoxes, ...matchedBoxes.map(b => b.box)];
-                    cameraDetectionsRef.current = {
-                      ...cameraDetectionsRef.current,
-                      [probeTargetCam.id]: mergedWithWl,
-                    };
-                    setCameraDetections(prev => ({ ...prev, [probeTargetCam.id]: mergedWithWl }));
-                    if (probeTargetCam.id === activeCamIdRef.current) {
-                      setLiveDetections(mergedWithWl);
-                    }
-
-                    if (!armedRef.current) return;
-                    for (const match of res.matches) {
-                      const lastAlertAt = camState.watchlistCooldowns.get(match.entryId) || 0;
-                      if (matchedAt - lastAlertAt < ALERT_COOLDOWN_MS) continue;
-                      camState.watchlistCooldowns.set(match.entryId, matchedAt);
-                      const snap = captureFrameWithBoxes(probeSourceEl, mergedWithWl, probeOsd);
-                      const wlAlert = mkAlert(
-                        'watchlist',
-                        probeTargetCam.id,
-                        0,
-                        `Watchlist Match: ${match.label} identified on ${probeTargetCam.name} (${match.confidence}% match)`,
-                        false,
-                        snap,
-                        match.confidence,
-                        'detector',
-                        probeTargetCam,
-                        match.entryId,
-                        'verified_ai',
-                        1
-                      );
-                      wlAlert.sev = 'high';
-                      addAlertRef.current(wlAlert);
-                    }
-                  })
-                  .catch(() => {
-                    // Silent non-blocking failure so object detection loop remains unaffected
-                  })
-                  .finally(() => {
-                    camState.watchlistInFlight = false;
-                  });
-              },
-              'image/jpeg',
-              0.78
-            );
-          }
 
           // 1. Temporal Weapon Verification (isolated per camera)
           const supportingWeaponHits = camState.weaponHistory.filter(w => w.score >= 0.35);

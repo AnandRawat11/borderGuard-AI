@@ -1406,6 +1406,10 @@ async def add_watchlist_reference(
     db.add(entry)
     db.commit()
     db.refresh(entry)
+    try:
+        watchlist_matcher.warm_entry(entry)
+    except Exception:
+        pass
     write_audit(
         db,
         user_payload.get("sub", "operator"),
