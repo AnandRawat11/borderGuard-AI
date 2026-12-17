@@ -15,12 +15,7 @@ export function attachCinema(host: HTMLElement, canvas: HTMLCanvasElement, size:
   const stage = host.querySelector<HTMLElement>('.ib-stage')!;
   const figure = host.querySelector<HTMLElement>('.ib-visual')!;
   const caption = figure.querySelector<HTMLElement>('figcaption')!;
-  const count = host.querySelector<HTMLElement>('.ib-chapter-count')!;
-  const numeral = count.querySelector('b')!;
-  const nextLabel = host.querySelector<HTMLElement>('.ib-next-chapter span:last-child')!;
   const texts = Array.from(host.querySelectorAll<HTMLElement>('.ib-chapter'));
-  const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>('.ib-rail button'));
-  const fills = Array.from(host.querySelectorAll<HTMLElement>('.ib-segment-fill'));
   const player = createFramePlayer(canvas, size);
   const clock = { progress: 0 };
   let active = -1;
@@ -38,23 +33,16 @@ export function attachCinema(host: HTMLElement, canvas: HTMLCanvasElement, size:
   document.addEventListener('visibilitychange', visibility);
 
   function setChapter(index: number) {
-    const focusWasInside = active >= 0 && texts[active].contains(document.activeElement);
     const chapter = chapters[index];
     // hidden removes the entire inactive subtree from painting, hit testing and tab order.
     texts.forEach((text, i) => {
       text.hidden = i !== index;
       text.setAttribute('aria-hidden', String(i !== index));
-      if (i === index) buttons[i].setAttribute('aria-current', 'step');
-      else buttons[i].removeAttribute('aria-current');
     });
     active = index;
     host.dataset.chapter = String(index);
     caption.textContent = chapter.detail;
     figure.setAttribute('aria-label', chapter.graphic);
-    count.setAttribute('aria-label', 'Chapter ' + (index + 1) + ' of ' + chapters.length);
-    numeral.textContent = '0' + (index + 1);
-    nextLabel.textContent = index === chapters.length - 1 ? 'Continue to workflow' : 'Scroll to explore';
-    if (focusWasInside) buttons[index].focus({ preventScroll: true });
   }
 
   function render() {
@@ -71,10 +59,6 @@ export function attachCinema(host: HTMLElement, canvas: HTMLCanvasElement, size:
     const leave = index === chapters.length - 1 ? 0 : ramp(age, .87, 1);
     texts[index].style.transform = 'translateY(' + (5 * (1 - enter) - 4 * leave) + 'px)';
     texts[index].style.opacity = String(1 - .13 * (1 - enter + leave));
-    fills.forEach((fill, i) => {
-      const transform = 'scaleX(' + unit(settled - i) + ')';
-      if (fill.style.transform !== transform) fill.style.transform = transform;
-    });
 
     const firstCut = ramp(p, .147, .212);
     const workspaceCut = ramp(p, .554, .621);
@@ -120,6 +104,5 @@ export function attachCinema(host: HTMLElement, canvas: HTMLCanvasElement, size:
     player.dispose();
     stage.removeAttribute('style');
     texts.forEach(text => text.removeAttribute('style'));
-    fills.forEach(fill => fill.removeAttribute('style'));
   };
 }

@@ -13,16 +13,23 @@ function useMedia(query: string) {
 
 const mobileQuery = '(max-width: 850px)';
 
+function chapterAttributes(index: number) {
+  return {
+    'data-chapter-tier': index === 0 ? 'hero' : index === 4 ? 'frontier' : 'feature',
+    'data-bg': index === 0 || index === 4 ? 'mountain' : undefined,
+  } as const;
+}
+
 function ChapterCopy({ index }: { index: number }) {
   const chapter = chapters[index];
   const Heading = index === 0 ? 'h1' : 'h2';
   return <>
     <div className="ib-kicker"><span aria-hidden="true" />{chapter.label}</div>
-    <Heading>{chapter.title[0]}<br />{chapter.title[1].slice(0, -1)}<em>.</em></Heading>
+    <Heading>{chapter.title[0]}<br /><span className="ib-heading-accent">{chapter.title[1]}</span></Heading>
     <p>{chapter.copy}</p>
-    {(index === 0 || index === 3 || index === 4) && <div className="ib-actions">
-      {index !== 3 && <Launch />}
-      {index !== 4 && <a className="ib-button ib-secondary" href="#platform">Explore Platform</a>}
+    {(index === 0 || index === 3) && <div className="ib-actions">
+      {index === 0 && <Launch />}
+      <a className="ib-button ib-secondary" href="#platform">Explore Platform</a>
     </div>}
   </>;
 }
@@ -59,7 +66,7 @@ function SceneImage({ index, priority = false }: { index: number; priority?: boo
 
 function StaticStory() {
   return <section className="ib-static-story" id="experience" aria-label="BorderGuard AI chapters">
-    {chapters.map((chapter, i) => <article className="ib-static-chapter" key={chapter.name}>
+    {chapters.map((chapter, i) => <article className="ib-static-chapter" key={chapter.name} {...chapterAttributes(i)}>
       <div className="ib-wrap ib-static-content"><ChapterCopy index={i} /></div>
       <figure className="ib-static-visual" aria-label={chapter.graphic}>
         <SceneImage index={i} priority={i === 0} />
@@ -86,19 +93,6 @@ export function Cinema() {
     return () => { disposed = true; teardown?.(); };
   }, [mobile, isStatic]);
 
-  function jump(index: number) {
-    const section = host.current;
-    if (!section) return;
-    if (index >= chapters.length) {
-      document.getElementById('workflow')?.scrollIntoView({ behavior: 'instant' });
-      return;
-    }
-    const stage = section.querySelector<HTMLElement>('.ib-stage')!;
-    const start = window.scrollY + section.getBoundingClientRect().top - parseFloat(getComputedStyle(stage).top);
-    const progress = index === 0 ? 0 : (index + .43) / chapters.length;
-    window.scrollTo({ top: start + (section.offsetHeight - stage.offsetHeight) * progress, behavior: 'instant' });
-  }
-
   if (isStatic) return <StaticStory />;
 
   return <section ref={host} className="ib-story" id="experience" aria-label="BorderGuard AI cinematic experience" data-chapter="0">
@@ -115,29 +109,11 @@ export function Cinema() {
           <figcaption className="ib-optic-caption">{chapters[0].detail}</figcaption>
         </figure>
         <div className="ib-wrap ib-stage-layout">
-          <div className="ib-copy-area">{chapters.map((chapter, i) => <div className="ib-chapter" key={chapter.name} hidden={i !== 0} aria-hidden={i !== 0}>
+          <div className="ib-copy-area">{chapters.map((chapter, i) => <div className="ib-chapter" key={chapter.name} {...chapterAttributes(i)} hidden={i !== 0} aria-hidden={i !== 0}>
             <ChapterCopy index={i} />
           </div>)}</div>
         </div>
       </div>
-      <div className="ib-cinema-footer"><div className="ib-wrap ib-story-controls">
-        <div className="ib-story-position">
-          <div className="ib-story-actions">
-            <button type="button" className="ib-next-chapter" onClick={() => jump(Number(host.current?.dataset.chapter ?? 0) + 1)}>
-              <span className="ib-scroll-symbol" aria-hidden="true" /><span>Scroll to explore</span>
-            </button>
-            <a className="ib-skip-intro" href="#workflow">Skip intro ↓</a>
-          </div>
-          <span className="ib-chapter-count" aria-label="Chapter 1 of 5"><b>01</b> / 05</span>
-        </div>
-        <nav className="ib-rail" aria-label="Cinematic chapters">
-          {chapters.map((chapter, i) => <button type="button" key={chapter.name} aria-current={i === 0 ? 'step' : undefined}
-            aria-label={'Chapter ' + (i + 1) + ', ' + chapter.name} onClick={() => jump(i)}>
-            <span className="ib-segment"><i className="ib-segment-fill" /></span>
-            <span className="ib-rail-label"><small>0{i + 1}</small><span>{chapter.name}</span></span>
-          </button>)}
-        </nav>
-      </div></div>
     </div>
   </section>;
 }
