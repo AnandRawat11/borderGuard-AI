@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { Camera, Alert, PageId, DetectionBox, TypeMeta, AlertState, WatchlistEntry, FenceRule } from '../types';
 import { captureFrameWithBoxes } from '../services/evidenceCapture';
-import { api, UserAuth, MetricsResponse, ReadinessResponse } from '../services/api';
+import { api, parseUtcTimestamp, UserAuth, MetricsResponse, ReadinessResponse } from '../services/api';
 import { soundService, VoiceLanguage } from '../services/soundService';
 import { evaluateDetectionAgainstRules, evaluateProximityToRules } from '../utils/fenceRules';
 import {
@@ -698,7 +698,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (msg.event === 'new_alert' && msg.data) {
               const incoming: Alert = {
                 ...msg.data,
-                ts: new Date(msg.data.ts)
+                ts: parseUtcTimestamp(msg.data.ts)
               };
               if (!DEMO_MODE && isSimulationAlert(incoming)) return;
               setAlerts(prev => {
@@ -725,14 +725,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               }
             } else if (msg.event === 'alert_updated' && msg.data) {
               const updated = msg.data;
-              setAlerts(prev => prev.map(a => a.id === updated.id ? { ...a, ...updated, ts: new Date(updated.ts) } : a));
+              setAlerts(prev => prev.map(a => a.id === updated.id ? { ...a, ...updated, ts: parseUtcTimestamp(updated.ts) } : a));
             } else if (msg.event === 'alert_escalated' && msg.data) {
               const esc = msg.data;
               setAlerts(prev => prev.map(a => a.id === esc.alertId ? {
                 ...a,
                 state: 'escalated' as any,
                 escalationTarget: esc.escalationTarget,
-                escalationDeadline: esc.deadlineTs ? new Date(esc.deadlineTs) : undefined
+                escalationDeadline: esc.deadlineTs ? parseUtcTimestamp(esc.deadlineTs) : undefined
               } : a));
             } else if (msg.event === 'bulk_alerts_updated' && msg.data) {
               const { alertIds, newState } = msg.data;
@@ -2070,7 +2070,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (wsAlreadyArrived) {
           return prev.filter(a => a.id !== alert.id);
         }
-        return prev.map(a => a.id === alert.id ? { ...a, ...saved, ts: new Date(saved.ts) } : a);
+        return prev.map(a => a.id === alert.id ? { ...a, ...saved, ts: parseUtcTimestamp(saved.ts) } : a);
       });
     }).catch(err => {
       console.warn('Failed to persist alert to backend:', err.message);

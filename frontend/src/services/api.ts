@@ -7,6 +7,18 @@ const getHost = (): string => {
   return '127.0.0.1';
 };
 
+export function parseUtcTimestamp(value: string | Date | number | null | undefined): Date {
+  if (value instanceof Date) return value;
+  if (typeof value === 'number') return new Date(value);
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return new Date();
+    const naiveIso = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(trimmed);
+    return new Date(naiveIso ? `${trimmed.replace(' ', 'T')}Z` : trimmed);
+  }
+  return new Date();
+}
+
 const resolveApiBase = (): string => {
   const configured = ((import.meta as any).env?.VITE_API_BASE as string | undefined)?.trim();
   if (configured !== undefined && configured !== '') {
@@ -692,7 +704,7 @@ export const api = {
     const items = await res.json();
     return items.map((a: any) => ({
       ...a,
-      ts: new Date(a.ts)
+      ts: parseUtcTimestamp(a.ts)
     }));
   },
 
@@ -727,7 +739,7 @@ export const api = {
     const saved = await res.json();
     return {
       ...saved,
-      ts: new Date(saved.ts)
+      ts: parseUtcTimestamp(saved.ts)
     };
   },
 
@@ -756,7 +768,7 @@ export const api = {
     const item = await res.json();
     return {
       ...item,
-      ts: new Date(item.ts)
+      ts: parseUtcTimestamp(item.ts)
     };
   },
 
@@ -789,7 +801,7 @@ export const api = {
     });
     if (!res.ok) throw new Error('Failed to record alert disposition');
     const item = await res.json();
-    return { ...item, ts: new Date(item.ts) };
+    return { ...item, ts: parseUtcTimestamp(item.ts) };
   },
 
   async escalateAlert(
