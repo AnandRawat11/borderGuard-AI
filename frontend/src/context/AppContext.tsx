@@ -1997,6 +1997,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setDismissedCriticalId(id);
     }
 
+    const isLocalOnlyAlert = !accessTokenRef.current || /^EVT-\d{4}$/.test(id);
+    if (isLocalOnlyAlert) {
+      showNotice('success', `Alert ${id} updated to ${state}.`);
+      return;
+    }
+
     api.updateAlert(id, {
       state,
       reviewed: isReviewed,
@@ -2006,19 +2012,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       showNotice('success', `Alert ${id} updated to ${state}.`);
     }).catch(err => {
       console.warn('Backend updateAlert error:', err.message);
-      if (!(DEMO_MODE && !apiAvailableRef.current)) {
-        if (prevAlertSnapshot) {
-          const rollback = prevAlertSnapshot;
-          setAlerts(prev => prev.map(a => a.id === id ? rollback : a));
-        }
-        if (prevLightboxSnapshot) {
-          setActiveLightboxAlert(prevLightboxSnapshot);
-        }
-        setDismissedCriticalId(prevDismissedId);
-        showNotice('error', `Failed to update alert ${id}: ${err.message}`);
-      } else {
-        showNotice('error', 'Alert updated locally (offline demo mode).');
+      if (prevAlertSnapshot) {
+        const rollback = prevAlertSnapshot;
+        setAlerts(prev => prev.map(a => a.id === id ? rollback : a));
       }
+      if (prevLightboxSnapshot) {
+        setActiveLightboxAlert(prevLightboxSnapshot);
+      }
+      setDismissedCriticalId(prevDismissedId);
+      showNotice('error', `Failed to update alert ${id}: ${err.message}`);
     });
   };
 
@@ -2060,7 +2062,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }
 
-    // Persist to backend database & append to SHA-256 hash-chain ledger
+    // Persist to backend database & append to SHA-256 hash-chain ledger when authenticated
+    if (!accessTokenRef.current) return;
     api.createAlert(alert, accessTokenRef.current).then(saved => {
       setAlerts(prev => {
         const wsAlreadyArrived = prev.some(a => a.id === saved.id);

@@ -15,10 +15,30 @@ const resolveApiBase = (): string => {
     }
     return configured.replace(/\/+$/, '');
   }
-  return `http://${getHost()}:8000`;
+  return (import.meta as any).env?.PROD ? '' : `http://${getHost()}:8000`;
 };
 
 const API_BASE = resolveApiBase();
+
+export async function request(url: string, options: RequestInit = {}): Promise<Response> {
+  const controller = new AbortController();
+  const timeout = /\/auth\/|\/ai\//.test(url) ? 60000 : 15000;
+  const timer = window.setTimeout(() => controller.abort(), timeout);
+  try {
+    const res = await fetch(url, { ...options, signal: options.signal ?? controller.signal });
+    if (res.status === 401) {
+      const bearer = new Headers(options.headers).get('Authorization');
+      if (bearer) window.dispatchEvent(new CustomEvent('ibvap:unauthorized', { detail: bearer }));
+    }
+    return res;
+  } catch (error) {
+    if (controller.signal.aborted) throw new Error('Server timed out. It may be starting up. Please retry shortly.');
+    if (error instanceof TypeError) throw new Error('Cannot reach the server. Check your connection and retry.');
+    throw error;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
 // Watchlist support is deployed independently of the core alert routes in some
 // installations. Keep the path configurable while using the documented API
 // namespace by default.
@@ -361,7 +381,7 @@ export const api = {
         const basePath = parsed.pathname.replace(/\/+$/, '');
         base = `${targetProto}//${parsed.host}${basePath}/ws/alerts`;
       } catch {
-        base = `${wsProto}//${getHost()}:8000/ws/alerts`;
+        throw new Error("Invalid VITE_API_BASE. Use an HTTPS API origin or / for same origin.");
       }
     }
     return grant ? `${base}?grant=${encodeURIComponent(grant)}` : base;
@@ -370,7 +390,7 @@ export const api = {
   async issueCameraMediaGrant(camId: string, token?: string): Promise<{ grant: string; expiresIn: number }> {
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
-    const res = await fetch(`${API_BASE}/api/cameras/${encodeURIComponent(camId)}/media-grant`, {
+    const res = await request(`${API_BASE}/api/cameras/${encodeURIComponent(camId)}/media-grant`, {
       method: 'POST',
       headers,
     });
@@ -381,7 +401,7 @@ export const api = {
   async issueWebSocketGrant(token?: string): Promise<{ grant: string; expiresIn: number }> {
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
-    const res = await fetch(`${API_BASE}/api/alerts/websocket-grant`, {
+    const res = await request(`${API_BASE}/api/alerts/websocket-grant`, {
       method: 'POST',
       headers,
     });
@@ -390,7 +410,7 @@ export const api = {
   },
 
   async login(username: string, password: string): Promise<UserAuth> {
-    const res = await fetch(`${API_BASE}/auth/login`, {
+    const res = await request(`${API_BASE}/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, password })
@@ -409,7 +429,7 @@ export const api = {
   },
 
   async register(username: string, password: string, email?: string): Promise<UserAuth> {
-    const res = await fetch(`${API_BASE}/auth/register`, {
+    const res = await request(`${API_BASE}/auth/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, password, email: email?.trim() || undefined })
@@ -444,7 +464,7 @@ export const api = {
   },
 
   async getReadiness(): Promise<ReadinessResponse> {
-    const res = await fetch(`${API_BASE}/ready`);
+    const res = await request(`${API_BASE}/ready`);
     let data: any = null;
     try {
       data = await res.json();
@@ -487,7 +507,7 @@ export const api = {
   async getMetrics(token?: string): Promise<MetricsResponse> {
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
-    const res = await fetch(`${API_BASE}/metrics`, { headers });
+    const res = await request(`${API_BASE}/metrics`, { headers });
     if (!res.ok) throw new Error('Failed to fetch live metrics');
     const data = await res.json();
     return this.normalizeMetrics(data);
@@ -496,7 +516,7 @@ export const api = {
   async getCameras(token?: string): Promise<Camera[]> {
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
-    const res = await fetch(`${API_BASE}/cameras`, { headers });
+    const res = await request(`${API_BASE}/cameras`, { headers });
     if (!res.ok) throw new Error('Failed to fetch cameras');
     const items = await res.json();
     return items.map((c: any) => ({
@@ -532,7 +552,7 @@ export const api = {
       supports_webcam: false
     };
 
-    const res = await fetch(`${API_BASE}/cameras`, {
+    const res = await request(`${API_BASE}/cameras`, {
       method: 'POST',
       headers,
       body: JSON.stringify(payload)
@@ -567,7 +587,7 @@ export const api = {
   }> {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (token) headers['Authorization'] = `Bearer ${token}`;
-    const res = await fetch(`${API_BASE}/api/sites/${encodeURIComponent(siteId)}/cameras/onboard-test`, {
+    const res = await request(`${API_BASE}/api/sites/${encodeURIComponent(siteId)}/cameras/onboard-test`, {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -596,7 +616,7 @@ export const api = {
   async deleteCamera(camId: string, token?: string): Promise<void> {
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
-    const res = await fetch(`${API_BASE}/cameras/${camId}`, {
+    const res = await request(`${API_BASE}/cameras/${camId}`, {
       method: 'DELETE',
       headers
     });
@@ -606,7 +626,7 @@ export const api = {
   async toggleCamera(camId: string, token?: string): Promise<Camera> {
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
-    const res = await fetch(`${API_BASE}/cameras/${camId}/toggle`, {
+    const res = await request(`${API_BASE}/cameras/${camId}/toggle`, {
       method: 'PATCH',
       headers
     });
@@ -626,7 +646,7 @@ export const api = {
   async toggleNight(camId: string, token?: string): Promise<Camera> {
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
-    const res = await fetch(`${API_BASE}/cameras/${camId}/night`, {
+    const res = await request(`${API_BASE}/cameras/${camId}/night`, {
       method: 'PATCH',
       headers
     });
@@ -658,6 +678,7 @@ export const api = {
     if (token) headers['Authorization'] = `Bearer ${token}`;
 
     const params = new URLSearchParams();
+    params.set('include_snapshots', 'false');
     if (filters?.type) params.append('type', filters.type);
     if (filters?.sev) params.append('sev', filters.sev);
     if (filters?.camId) params.append('camId', filters.camId);
@@ -666,7 +687,7 @@ export const api = {
     if (filters?.provenance) params.append('provenance', filters.provenance);
 
     const url = `${API_BASE}/alerts${params.toString() ? '?' + params.toString() : ''}`;
-    const res = await fetch(url, { headers });
+    const res = await request(url, { headers });
     if (!res.ok) throw new Error('Failed to fetch alerts');
     const items = await res.json();
     return items.map((a: any) => ({
@@ -694,7 +715,7 @@ export const api = {
       ruleId: alert.ruleId
     };
 
-    const res = await fetch(`${API_BASE}/alerts`, {
+    const res = await request(`${API_BASE}/alerts`, {
       method: 'POST',
       headers,
       body: JSON.stringify(payload)
@@ -723,12 +744,15 @@ export const api = {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (token) headers['Authorization'] = `Bearer ${token}`;
 
-    const res = await fetch(`${API_BASE}/alerts/${alertId}`, {
+    const res = await request(`${API_BASE}/alerts/${alertId}`, {
       method: 'PATCH',
       headers,
       body: JSON.stringify(patch)
     });
-    if (!res.ok) throw new Error('Failed to update alert');
+    if (!res.ok) {
+      const errData = await res.json().catch(() => null);
+      throw new Error(formatErrorDetail(errData, `HTTP ${res.status}`));
+    }
     const item = await res.json();
     return {
       ...item,
@@ -753,7 +777,7 @@ export const api = {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (token) headers['Authorization'] = `Bearer ${token}`;
 
-    const res = await fetch(`${API_BASE}/api/alerts/${alertId}/disposition`, {
+    const res = await request(`${API_BASE}/api/alerts/${alertId}/disposition`, {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -780,7 +804,7 @@ export const api = {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (token) headers['Authorization'] = `Bearer ${token}`;
 
-    const res = await fetch(`${API_BASE}/api/alerts/${alertId}/escalate`, {
+    const res = await request(`${API_BASE}/api/alerts/${alertId}/escalate`, {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -797,7 +821,7 @@ export const api = {
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
 
-    const res = await fetch(`${API_BASE}/api/alerts/escalations?site_id=${siteId}`, { headers });
+    const res = await request(`${API_BASE}/api/alerts/escalations?site_id=${siteId}`, { headers });
     if (!res.ok) throw new Error('Failed to fetch escalations');
     return res.json();
   },
@@ -814,7 +838,7 @@ export const api = {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (token) headers['Authorization'] = `Bearer ${token}`;
 
-    const res = await fetch(`${API_BASE}/api/alerts/bulk-disposition`, {
+    const res = await request(`${API_BASE}/api/alerts/bulk-disposition`, {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -832,7 +856,7 @@ export const api = {
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
 
-    const res = await fetch(`${API_BASE}/api/alerts/siren/silence`, {
+    const res = await request(`${API_BASE}/api/alerts/siren/silence`, {
       method: 'POST',
       headers
     });
@@ -851,7 +875,7 @@ export const api = {
   }> {
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
-    const res = await fetch(`${API_BASE}/alerts/${encodeURIComponent(alertId)}/evidence`, { headers });
+    const res = await request(`${API_BASE}/alerts/${encodeURIComponent(alertId)}/evidence`, { headers });
     if (!res.ok) {
       const errData = await res.json().catch(() => null);
       throw new Error(formatErrorDetail(errData, 'Failed to fetch alert evidence'));
@@ -871,7 +895,7 @@ export const api = {
   async downloadAlertsCsv(token?: string): Promise<void> {
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
-    const res = await fetch(`${API_BASE}/alerts/export.csv`, { headers });
+    const res = await request(`${API_BASE}/alerts/export.csv`, { headers });
     if (!res.ok) {
       const errData = await res.json().catch(() => null);
       throw new Error(formatErrorDetail(errData, 'CSV Export requires Supervisor role'));
@@ -910,7 +934,7 @@ export const api = {
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
     const url = camId ? `${API_BASE}/fence-rules?camId=${encodeURIComponent(camId)}` : `${API_BASE}/fence-rules`;
-    const res = await fetch(url, { headers });
+    const res = await request(url, { headers });
     if (!res.ok) throw new Error('Failed to fetch virtual fence rules');
     const data = await res.json();
     return Array.isArray(data) ? data.map((item: any) => this.normalizeFenceRule(item)) : [];
@@ -919,7 +943,7 @@ export const api = {
   async createFenceRule(rule: Partial<FenceRule>, token?: string): Promise<FenceRule> {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (token) headers['Authorization'] = `Bearer ${token}`;
-    const res = await fetch(`${API_BASE}/fence-rules`, {
+    const res = await request(`${API_BASE}/fence-rules`, {
       method: 'POST',
       headers,
       body: JSON.stringify(rule)
@@ -934,7 +958,7 @@ export const api = {
   async toggleFenceRule(ruleId: string, token?: string): Promise<FenceRule> {
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
-    const res = await fetch(`${API_BASE}/fence-rules/${encodeURIComponent(ruleId)}/toggle`, {
+    const res = await request(`${API_BASE}/fence-rules/${encodeURIComponent(ruleId)}/toggle`, {
       method: 'PATCH',
       headers
     });
@@ -986,10 +1010,10 @@ export const api = {
     };
   },
 
-  async getWatchlist(siteId = 'site-alpha', token?: string): Promise<WatchlistResponse> {
+  async getWatchlist(siteId = 'site-alpha', token?: string, includePhotos = false): Promise<WatchlistResponse> {
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
-    const res = await fetch(`${API_BASE}${WATCHLIST_API_PATH}/${encodeURIComponent(siteId)}/watchlist`, { headers });
+    const res = await request(`${API_BASE}${WATCHLIST_API_PATH}/${encodeURIComponent(siteId)}/watchlist?include_photos=${includePhotos}`, { headers });
     if (!res.ok) throw new Error(`Failed to fetch watchlist (HTTP ${res.status})`);
     return this.normalizeWatchlistResponse(await res.json());
   },
@@ -1003,7 +1027,7 @@ export const api = {
     formData.append('name', payload.name);
     if (payload.description?.trim()) formData.append('description', payload.description.trim());
 
-    const res = await fetch(`${API_BASE}${WATCHLIST_API_PATH}/${encodeURIComponent(siteId)}/watchlist`, {
+    const res = await request(`${API_BASE}${WATCHLIST_API_PATH}/${encodeURIComponent(siteId)}/watchlist`, {
       method: 'POST',
       headers,
       body: formData,
@@ -1020,7 +1044,7 @@ export const api = {
   async deactivateWatchlistEntry(entryId: string, siteId = 'site-alpha', token?: string): Promise<WatchlistEntry> {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (token) headers['Authorization'] = `Bearer ${token}`;
-    const res = await fetch(`${API_BASE}${WATCHLIST_API_PATH}/${encodeURIComponent(siteId)}/watchlist/${encodeURIComponent(entryId)}`, {
+    const res = await request(`${API_BASE}${WATCHLIST_API_PATH}/${encodeURIComponent(siteId)}/watchlist/${encodeURIComponent(entryId)}`, {
       method: 'PATCH',
       headers,
       body: JSON.stringify({ active: false }),
@@ -1038,7 +1062,7 @@ export const api = {
   ): Promise<{ siteId: string; matcherAvailable: boolean; matcherMode: string }> {
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
-    const res = await fetch(`${API_BASE}${WATCHLIST_API_PATH}/${encodeURIComponent(siteId)}/watchlist/status`, { headers });
+    const res = await request(`${API_BASE}${WATCHLIST_API_PATH}/${encodeURIComponent(siteId)}/watchlist/status`, { headers });
     if (!res.ok) return { siteId, matcherAvailable: false, matcherMode: 'reference_only' };
     return res.json();
   },
@@ -1066,7 +1090,7 @@ export const api = {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timeoutId = controller ? setTimeout(() => controller.abort(), 9000) : null;
     try {
-      const res = await fetch(`${API_BASE}${WATCHLIST_API_PATH}/${encodeURIComponent(siteId)}/watchlist/match`, {
+      const res = await request(`${API_BASE}${WATCHLIST_API_PATH}/${encodeURIComponent(siteId)}/watchlist/match`, {
         method: 'POST',
         headers,
         body: formData,
@@ -1107,7 +1131,7 @@ export const api = {
   async getFeatureFlags(siteId = 'site-alpha', token?: string): Promise<FeatureFlag[]> {
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
-    const res = await fetch(`${API_BASE}${WATCHLIST_API_PATH}/${encodeURIComponent(siteId)}/feature-flags`, { headers });
+    const res = await request(`${API_BASE}${WATCHLIST_API_PATH}/${encodeURIComponent(siteId)}/feature-flags`, { headers });
     if (!res.ok) throw new Error(`Failed to fetch feature controls (HTTP ${res.status})`);
     const data = await res.json();
     return Array.isArray(data) ? data.map((item: any) => this.normalizeFeatureFlag(item)) : [];
@@ -1116,7 +1140,7 @@ export const api = {
   async updateFeatureFlag(key: string, enabled: boolean, siteId = 'site-alpha', token?: string): Promise<FeatureFlag> {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (token) headers['Authorization'] = `Bearer ${token}`;
-    const res = await fetch(`${API_BASE}${WATCHLIST_API_PATH}/${encodeURIComponent(siteId)}/feature-flags/${encodeURIComponent(key)}`, {
+    const res = await request(`${API_BASE}${WATCHLIST_API_PATH}/${encodeURIComponent(siteId)}/feature-flags/${encodeURIComponent(key)}`, {
       method: 'PATCH',
       headers,
       body: JSON.stringify({ enabled }),
@@ -1131,7 +1155,7 @@ export const api = {
   async deleteFenceRule(ruleId: string, token?: string): Promise<void> {
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
-    const res = await fetch(`${API_BASE}/fence-rules/${ruleId}`, {
+    const res = await request(`${API_BASE}/fence-rules/${ruleId}`, {
       method: 'DELETE',
       headers
     });
@@ -1141,7 +1165,7 @@ export const api = {
   async verifyLedger(token?: string): Promise<LedgerVerifyResponse> {
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
-    const res = await fetch(`${API_BASE}/ledger/verify`, { headers });
+    const res = await request(`${API_BASE}/ledger/verify`, { headers });
     if (!res.ok) throw new Error('Failed to verify ledger integrity');
     return res.json();
   },
@@ -1149,7 +1173,7 @@ export const api = {
   async getAuditLog(token?: string): Promise<AuditLogEntry[]> {
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
-    const res = await fetch(`${API_BASE}/audit-log`, { headers });
+    const res = await request(`${API_BASE}/audit-log`, { headers });
     if (!res.ok) throw new Error('Failed to fetch audit log (requires Supervisor)');
     return res.json();
   },
@@ -1170,7 +1194,7 @@ export const api = {
   async stepFrame(camId: string, token?: string): Promise<{ camId: string; frameIndex: number; hasDetections: boolean; detectionsCount: number }> {
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
-    const res = await fetch(`${API_BASE}/cameras/${camId}/step-frame`, {
+    const res = await request(`${API_BASE}/cameras/${camId}/step-frame`, {
       method: 'POST',
       headers
     });
@@ -1181,12 +1205,12 @@ export const api = {
   async getCameraDetections(camId: string, token?: string): Promise<CameraDetectionsResponse> {
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
-    const res = await fetch(`${API_BASE}/api/cameras/${encodeURIComponent(camId)}/detections`, { headers });
+    const res = await request(`${API_BASE}/api/cameras/${encodeURIComponent(camId)}/detections`, { headers });
     if (!res.ok) throw new Error('Failed to fetch camera detections');
     return res.json();
   },
 
-  async processSingleFrame(camId: string, file?: File, token?: string, lowLight?: boolean): Promise<SingleFrameAnalysis> {
+  async processSingleFrame(camId: string, file?: File, token?: string, lowLight?: boolean, analysisOnly = false): Promise<SingleFrameAnalysis> {
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
 
@@ -1197,8 +1221,11 @@ export const api = {
       body = formData;
     }
 
-    const qs = typeof lowLight === 'boolean' ? `?low_light=${lowLight}` : '';
-    const res = await fetch(`${API_BASE}/cameras/${camId}/process-frame${qs}`, {
+    const params = new URLSearchParams();
+    if (typeof lowLight === 'boolean') params.set('low_light', String(lowLight));
+    if (analysisOnly) params.set('analysis_only', 'true');
+    const qs = params.size ? `?${params}` : '';
+    const res = await request(`${API_BASE}/cameras/${camId}/process-frame${qs}`, {
       method: 'POST',
       headers,
       body
@@ -1213,7 +1240,7 @@ export const api = {
   async getAlertRecommendation(alertId: string, token?: string): Promise<TacticalRecommendation> {
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
-    const res = await fetch(`${API_BASE}/api/alerts/${alertId}/recommendation`, { headers });
+    const res = await request(`${API_BASE}/api/alerts/${alertId}/recommendation`, { headers });
     if (!res.ok) throw new Error('Failed to fetch tactical recommendation');
     return res.json();
   },
@@ -1221,7 +1248,7 @@ export const api = {
   async reviewRecommendation(recId: string, status: string, notes?: string, token?: string): Promise<TacticalRecommendation> {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (token) headers['Authorization'] = `Bearer ${token}`;
-    const res = await fetch(`${API_BASE}/api/recommendations/${recId}/review`, {
+    const res = await request(`${API_BASE}/api/recommendations/${recId}/review`, {
       method: 'POST',
       headers,
       body: JSON.stringify({ status, reviewNotes: notes })
@@ -1233,7 +1260,7 @@ export const api = {
   async getC2Deliveries(token?: string): Promise<any> {
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
-    const res = await fetch(`${API_BASE}/api/c2/deliveries`, { headers });
+    const res = await request(`${API_BASE}/api/c2/deliveries`, { headers });
     if (!res.ok) throw new Error('Failed to fetch C2 deliveries');
     return res.json();
   },
@@ -1241,7 +1268,7 @@ export const api = {
   async retryC2Delivery(deliveryId: string, token?: string): Promise<any> {
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
-    const res = await fetch(`${API_BASE}/api/c2/deliveries/${deliveryId}/retry`, {
+    const res = await request(`${API_BASE}/api/c2/deliveries/${deliveryId}/retry`, {
       method: 'POST',
       headers
     });
