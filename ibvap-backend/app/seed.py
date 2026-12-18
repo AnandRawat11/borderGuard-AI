@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 import logging
 import os
 from sqlalchemy.orm import Session
+from sqlalchemy import func, text
 
 from . import models
 from .security import hash_password, encrypt_field
@@ -19,44 +20,21 @@ INITIAL_SITES = [
     dict(id="site-bravo", name="Sector North BOP Bravo", region="Northern Frontier", timezone="UTC", retention_days=90),
 ]
 
-INITIAL_CAMS = [
-    dict(id="cam-1", site_id="site-alpha", name="CAM-01 · Live Camera Feed", location="BOP Alpha — Tactical Sentry",
-         online=True, priority="High", fps=15, night=False, scene="fence",
-         geo="29.5481°N 74.8763°E", anchor={"left": 44, "top": 46, "w": 12, "h": 26},
-         rtsp_url=""),
-    dict(id="cam-2", site_id="site-alpha", name="CAM-02 · Perimeter Fixture Stream", location="Perimeter Sector — Fixture Ingest",
-         online=True, priority="High", fps=12, night=False, scene="gate",
-         geo="29.5502°N 74.8791°E", anchor={"left": 41, "top": 52, "w": 18, "h": 24},
-         rtsp_url=""),
-]
+INITIAL_CAMS = []
 
-INITIAL_FENCE_RULES = [
-    dict(id="rule-cam2-01", site_id="site-alpha", camera_id="cam-2", name="Gate Entry Zone",
-         rule_type="polygon_zone", direction="entry",
-         coordinates=[[20.0, 40.0], [80.0, 40.0], [85.0, 90.0], [15.0, 90.0]],
-         target_classes=["person", "car", "truck"],
-         severity="high", enabled=True, cooldown_seconds=15),
-]
+INITIAL_FENCE_RULES = []
 
 TYPE_SEV = {
     "intrusion": "high", "watchlist": "high", "anpr": "med",
     "loiter": "med", "night": "low", "weapon": "high",
 }
 
-INITIAL_ALERTS = [
-    ("intrusion", "cam-1", 3, "Person crossed north fence line", False, "open"),
-    ("watchlist", "cam-2", 9, "Match: Watchlist ID WL-014 (Person of Interest)", False, "open"),
-    ("anpr", "cam-2", 14, "Plate PB-11-AK-4471 — flagged vehicle list", False, "open"),
-    ("loiter", "cam-2", 21, "Individual stationary 4m+ near border road", True, "acknowledged"),
-    ("night", "cam-1", 27, "Movement detected in low-light conditions", True, "resolved"),
-    ("intrusion", "cam-2", 35, "Vehicle crossed approach-road boundary", True, "resolved"),
-    ("watchlist", "cam-1", 48, "Match: Watchlist ID WL-009 (Person of Interest)", True, "resolved"),
-    ("anpr", "cam-2", 55, "Plate RJ-06-CT-1183 — flagged vehicle list", True, "resolved"),
-    ("loiter", "cam-2", 72, "Individual stationary 5m+ near gate", True, "resolved"),
-    ("night", "cam-1", 95, "Movement detected in low-light conditions", True, "resolved"),
-    ("intrusion", "cam-2", 130, "Person crossed gate-road boundary", True, "resolved"),
-    ("anpr", "cam-1", 160, "Plate HR-26-BQ-7742 — flagged vehicle list", True, "resolved"),
-]
+INITIAL_ALERTS = []
+
+LEGACY_DUMMY_CAM_SIGNATURES = {
+    "cam-1": "CAM-01 · Live Camera Feed",
+    "cam-2": "CAM-02 · Perimeter Fixture Stream",
+}
 
 DEMO_USERS = [
     ("admin", os.getenv("IBVAP_DEMO_ADMIN_PASSWORD") or "admin123", "admin"),
@@ -73,18 +51,70 @@ def run_seed(db: Session):
     camera is missing) never cause ForeignKeyViolation errors on dependent rows.
     """
     try:
+        if db.get_bind().dialect.name == "postgresql":
+            # Serialize overlapping deploys until parent and rule inserts commit.
+            db.execute(text("SELECT pg_advisory_xact_lock(472916308)"))
         # 1. Parent sites must exist and be flushed before cameras or rules.
-        existing_site_ids = {row[0] for row in db.query(models.Site.id).all()}
+        existing_site_ids = {row[0] for row in db.query(models.Site.id).filter(
+            models.Site.id.in_([item["id"] for item in INITIAL_SITES])
+        ).all()}
         for s in INITIAL_SITES:
             if s["id"] not in existing_site_ids:
                 db.add(models.Site(**s))
                 existing_site_ids.add(s["id"])
         db.flush()
 
-        # 2. Cameras depend on sites and must be flushed before fence_rules or alerts.
-        existing_cam_ids = {row[0] for row in db.query(models.Camera.id).all()}
+        # 2. Remove legacy auto-seeded dummy cameras (cam-1 / cam-2 with empty RTSP URL)
+        # so only real configured cameras appear in Live Monitor & Video Wall.
+        legacy_dummy_cams = (
+            db.query(models.Camera)
+            .filter(models.Camera.id.in_(list(LEGACY_DUMMY_CAM_SIGNATURES.keys())))
+            .all()
+        )
+        dummy_cam_ids = [
+            cam.id
+            for cam in legacy_dummy_cams
+            if cam.name == LEGACY_DUMMY_CAM_SIGNATURES.get(cam.id)
+            and not (cam.rtsp_url or "").strip()
+        ]
+        if dummy_cam_ids:
+            from sqlalchemy.exc import IntegrityError
+            try:
+                with db.begin_nested():
+                    db.query(models.Alert).filter(models.Alert.cam_id.in_(dummy_cam_ids)).update(
+                        {models.Alert.cam_id: None}, synchronize_session=False
+                    )
+            except IntegrityError:
+                pass
+            try:
+                with db.begin_nested():
+                    db.query(models.EvidenceAsset).filter(models.EvidenceAsset.camera_id.in_(dummy_cam_ids)).update(
+                        {models.EvidenceAsset.camera_id: None}, synchronize_session=False
+                    )
+            except IntegrityError:
+                db.query(models.EvidenceAsset).filter(models.EvidenceAsset.camera_id.in_(dummy_cam_ids)).delete(
+                    synchronize_session=False
+                )
+            db.query(models.FenceRule).filter(models.FenceRule.camera_id.in_(dummy_cam_ids)).delete(
+                synchronize_session=False
+            )
+            db.query(models.RuleSetVersion).filter(models.RuleSetVersion.camera_id.in_(dummy_cam_ids)).delete(
+                synchronize_session=False
+            )
+            db.query(models.CameraCredentialReference).filter(
+                models.CameraCredentialReference.camera_id.in_(dummy_cam_ids)
+            ).delete(synchronize_session=False)
+            db.query(models.Camera).filter(models.Camera.id.in_(dummy_cam_ids)).delete(
+                synchronize_session=False
+            )
+            db.flush()
+
+        # Cameras depend on sites and must be flushed before fence_rules or alerts.
+        camera_sites = {cid: site for cid, site in db.query(models.Camera.id, models.Camera.site_id).filter(
+            models.Camera.id.in_([item["id"] for item in INITIAL_CAMS])
+        ).all()} if INITIAL_CAMS else {}
         for c in INITIAL_CAMS:
-            if c["id"] not in existing_cam_ids:
+            if c["id"] not in camera_sites:
                 site_id = c.get("site_id", "site-alpha")
                 if site_id not in existing_site_ids:
                     logger.warning(
@@ -94,7 +124,7 @@ def run_seed(db: Session):
                     )
                     continue
                 db.add(models.Camera(**c))
-                existing_cam_ids.add(c["id"])
+                camera_sites[c["id"]] = site_id
         db.flush()
 
         # 3. Fence rules depend on both sites and cameras.
@@ -113,14 +143,16 @@ def run_seed(db: Session):
         if legacy_webcam_rule:
             legacy_webcam_rule.enabled = False
 
-        existing_rule_ids = {row[0] for row in db.query(models.FenceRule.id).all()}
+        existing_rule_ids = {row[0] for row in db.query(models.FenceRule.id).filter(
+            models.FenceRule.id.in_([item["id"] for item in INITIAL_FENCE_RULES])
+        ).all()}
         for r in INITIAL_FENCE_RULES:
             if r["id"] not in existing_rule_ids:
                 site_id = r.get("site_id", "site-alpha")
                 camera_id = r["camera_id"]
-                if site_id not in existing_site_ids or camera_id not in existing_cam_ids:
+                if site_id not in existing_site_ids or camera_sites.get(camera_id) != site_id:
                     logger.warning(
-                        "Skipping seed fence rule '%s': parent site '%s' or camera '%s' missing.",
+                        "Skipping seed fence rule '%s': parent site '%s' or camera '%s' missing or mismatched.",
                         r["id"],
                         site_id,
                         camera_id,
@@ -136,7 +168,9 @@ def run_seed(db: Session):
             and os.getenv("IBVAP_ENV", "development").lower() != "production"
         )
         if seed_demo_users:
-            existing_users = {u.username.lower(): u for u in db.query(models.User).all()}
+            existing_users = {u.username.lower(): u for u in db.query(models.User).filter(
+                func.lower(models.User.username).in_([name.lower() for name, _, _ in DEMO_USERS])
+            ).all()}
             for username, password, role in DEMO_USERS:
                 existing = existing_users.get(username.lower())
                 if not existing:
@@ -154,7 +188,9 @@ def run_seed(db: Session):
         # 5. Optional simulation alerts (depend on sites & cameras; ledger appends per alert).
         seed_demo_alerts = os.getenv("IBVAP_SEED_DEMO_ALERTS", "false").lower() == "true"
         if seed_demo_alerts:
-            existing_alert_ids = {row[0] for row in db.query(models.Alert.id).all()}
+            existing_alert_ids = {row[0] for row in db.query(models.Alert.id).filter(
+                models.Alert.id.in_([f"EVT-{n:04d}" for n in range(1, len(INITIAL_ALERTS) + 1)])
+            ).all()}
             cams_by_id = {c["id"]: c for c in INITIAL_CAMS}
             for seq, (type_, cam_id, mins_ago, detail, reviewed, state) in enumerate(INITIAL_ALERTS, start=1):
                 alert_id = f"EVT-{seq:04d}"
@@ -162,9 +198,9 @@ def run_seed(db: Session):
                     continue
                 cam = cams_by_id.get(cam_id)
                 site_id = (cam or {}).get("site_id", "site-alpha")
-                if not cam or cam_id not in existing_cam_ids or site_id not in existing_site_ids:
+                if not cam or camera_sites.get(cam_id) != site_id or site_id not in existing_site_ids:
                     logger.warning(
-                        "Skipping seed alert '%s': parent site '%s' or camera '%s' missing.",
+                        "Skipping seed alert '%s': parent site '%s' or camera '%s' missing or mismatched.",
                         alert_id,
                         site_id,
                         cam_id,

@@ -65,22 +65,32 @@ class TestSeedIdempotencyAndFKIntegrity(unittest.TestCase):
                 priority="High",
             ))
             db.add(models.Camera(
+                id="cam-2",
+                site_id="site-alpha",
+                name="CAM-02 · Perimeter Fixture Stream",
+                location="Perimeter Sector",
+                online=True,
+                priority="High",
+                rtsp_url="",
+            ))
+            db.add(models.Camera(
                 id="cam-custom-99",
                 site_id="site-alpha",
                 name="User RTSP Cam",
                 location="West Gate",
                 online=True,
                 priority="Medium",
+                rtsp_url="rtsp://10.0.0.99/stream1",
             ))
             db.commit()
 
             with patch.dict(os.environ, {"IBVAP_ENV": "production", "IBVAP_SEED_DEMO_ALERTS": "false"}):
                 seed.run_seed(db)
 
-            # Missing cam-2 and site-bravo were added, fence rules inserted cleanly
+            # Legacy dummy cam-2 removed while custom cameras & site-bravo preserved
             cams = {c.id: c for c in db.query(models.Camera).all()}
             self.assertIn("cam-1", cams)
-            self.assertIn("cam-2", cams)
+            self.assertNotIn("cam-2", cams)
             self.assertIn("cam-custom-99", cams)
             # Existing custom data preserved untouched
             self.assertEqual(cams["cam-1"].name, "Existing Custom CAM-01")

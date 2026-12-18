@@ -21,10 +21,7 @@ export const TYPE_META: Record<string, TypeMeta> = {
   night: { label: 'Night Movement', icon: 'ti-moon', cls: 'text-violet bg-violet-d border-violet/30', sev: 'low' }
 };
 
-const DEMO_CAMS: Camera[] = [
-  { id: 'cam-1', name: 'CAM-01 · Live Camera Feed', location: 'BOP Alpha — Tactical Sentry', online: true, priority: 'High', fps: 15, night: false, scene: 'fence', geo: '29.5481°N 74.8763°E', anchor: { left: 44, top: 46, w: 12, h: 26 }, rtspUrl: '', supportsWebcam: true, sourceType: 'webcam' },
-  { id: 'cam-2', name: 'CAM-02 · Perimeter Fixture Stream', location: 'Perimeter Sector — Fixture Ingest', online: true, priority: 'High', fps: 12, night: false, scene: 'gate', geo: '29.5502°N 74.8791°E', anchor: { left: 41, top: 52, w: 18, h: 24 }, rtspUrl: '', supportsWebcam: false, sourceType: 'fixture' },
-];
+const DEMO_CAMS: Camera[] = [];
 
 let alertSeq = 1;
 export function mkAlert(
@@ -43,7 +40,12 @@ export function mkAlert(
   firstDetectedAt?: Date | string | null,
   lastDetectedAt?: Date | string | null
 ): Alert {
-  const cam = camera || DEMO_CAMS.find(c => c.id === camId) || DEMO_CAMS[0];
+  const cam = camera || ({
+    id: camId,
+    siteId: 'site-alpha',
+    name: camId || 'Live Camera',
+    location: 'Live Perimeter',
+  } as Camera);
   const t = new Date(Date.now() - minsAgo * 60000);
   const meta = TYPE_META[type] || TYPE_META.intrusion;
   return {
@@ -51,10 +53,11 @@ export function mkAlert(
     type: type as any,
     sev: meta.sev,
     camId: cam.id,
+    siteId: cam.siteId,
     camName: cam.name,
     location: cam.location,
-    confidence: customConf || Math.round((0.78 + Math.random() * 0.2) * 100),
-    trackId: trackId || ('#' + (100 + Math.floor(Math.random() * 900))),
+    confidence: customConf ?? 0,
+    trackId: trackId || '',
     detail,
     reviewed,
     state: reviewed ? 'resolved' : 'open',
@@ -63,7 +66,6 @@ export function mkAlert(
     supportingDetections,
     firstDetectedAt: firstDetectedAt || t,
     lastDetectedAt: lastDetectedAt || t,
-    ruleId: `rule-${cam.id}-01`,
     ruleVersion: '1.0',
     ts: t,
     snapshot: snapshot || null,
@@ -199,7 +201,7 @@ const AppContext = createContext<AppContextType | null>(null);
 
 // Demo data and local role switching are opt-in. Production must establish an
 // authenticated session through the explicit login flow.
-export const DEMO_MODE = String((import.meta as any).env?.VITE_DEMO_MODE || '').toLowerCase() === 'true';
+export const DEMO_MODE = false;
 
 // Read initial page from browser location path
 const getInitialPage = (): PageId => {
@@ -227,7 +229,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [streamGrants, setStreamGrants] = useState<Record<string, string>>({});
   const [wsGrant, setWsGrant] = useState<string | null>(null);
   const [alerts, setAlerts] = useState<Alert[]>([]);
-  const [activeCamId, setActiveCamId] = useState<string>('cam-1');
+  const [activeCamId, setActiveCamId] = useState<string>('');
   const [currentPage, setCurrentPage] = useState<PageId>(getInitialPage);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
   const [theme, setThemeState] = useState<'light' | 'dark'>(() => {
@@ -287,7 +289,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [liveDetections, setLiveDetections] = useState<DetectionBox[]>([]);
   const [cameraDetections, setCameraDetections] = useState<Record<string, DetectionBox[]>>({});
   const cameraDetectionsRef = useRef<Record<string, DetectionBox[]>>({});
-  const [detectorEngine, setDetectorEngine] = useState<string>('Initializing AI...');
+  const [detectorEngine, setDetectorEngine] = useState<string>('Idle');
   const [webcamFps, setWebcamFps] = useState<number>(0);
   const cam1Fps = webcamFps;
   const [metrics, setMetrics] = useState<MetricsResponse | null>(null);
@@ -384,6 +386,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     webcamStreamRef.current = webcamStream;
   }, [webcamStream]);
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       tacticalIntervalsRef.current.forEach(id => window.clearInterval(id));
@@ -515,6 +518,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const siteId = currentUser?.siteIds?.find(id => id !== '*') || 'site-alpha';
       const res = await api.getWatchlist(siteId, currentUser?.accessToken);
+      if (accessTokenRef.current !== currentUser.accessToken) return;
       if (res && Array.isArray(res.entries)) {
         setWatchlistEntries(res.entries);
         watchlistEntriesRef.current = res.entries;
@@ -523,10 +527,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // ignore
     }
   }, [currentUser?.siteIds, currentUser?.accessToken]);
-
-  useEffect(() => {
-    void refreshWatchlist();
-  }, [refreshWatchlist]);
 
   const fpsCountRef = useRef<number>(0);
   const lastFpsTimeRef = useRef<number>(performance.now());
@@ -558,7 +558,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Synchronize with backend on mount or user change
   const loadBackend = useCallback(async () => {
     try {
-      let token = accessTokenRef.current;
+      const token = accessTokenRef.current;
+      if (!token && !DEMO_MODE) return;
       let isTokenExpired = false;
       if (token) {
         const payload = decodeJwtPayload(token);
@@ -570,15 +571,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       if (isTokenExpired) {
-        if (mountedRef.current) {
-          setCurrentUser(null);
-          try {
-            localStorage.removeItem('ibvap_auth');
-          } catch {
-            // ignore
-          }
-        }
-        token = undefined;
+        window.dispatchEvent(new CustomEvent('ibvap:unauthorized', { detail: `Bearer ${token}` }));
+        return;
       }
 
       const siteId = activeSiteIdRef.current;
@@ -591,7 +585,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         api.getFenceRules(undefined, token).catch(() => null),
         token ? api.getWatchlist(siteId, token).catch(() => null) : Promise.resolve(null),
       ]);
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || token !== accessTokenRef.current) return;
       setLatencyPingMs(Math.round(performance.now() - pingStart));
       const nowAvailable = Boolean(camsRes || alertsRes || metricsRes || readyRes);
       wasApiAvailableRef.current = nowAvailable;
@@ -625,14 +619,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   useEffect(() => {
-    void loadBackend();
+    const timer = window.setTimeout(loadBackend, 0);
+    return () => window.clearTimeout(timer);
   }, [currentUser?.accessToken, loadBackend]);
-
-  useEffect(() => {
-    if (currentUser?.accessToken && (currentPage === 'monitor' || currentPage === 'camgrid')) {
-      void refreshWatchlist();
-    }
-  }, [currentPage, currentUser?.accessToken, refreshWatchlist]);
 
   // Browser media elements and native WebSockets cannot set Authorization
   // headers. Refresh narrowly scoped grants before they expire instead of
@@ -640,9 +629,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     let cancelled = false;
 
+    let refreshTimer: number | undefined;
     const refreshBrowserGrants = async () => {
       const token = currentUser?.accessToken;
-      if (!token || cams.length === 0) {
+      if (!token || !apiAvailable) {
         if (!cancelled) {
           setStreamUrls({});
           setStreamGrants({});
@@ -652,10 +642,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       const [cameraGrants, alertGrant] = await Promise.all([
-        Promise.all(cams.filter(cam => !cam.isLocal).map(async cam => {
+        Promise.all(cams.filter(cam => !cam.isLocal && cam.online).map(async cam => {
           try {
             const result = await api.issueCameraMediaGrant(cam.id, token);
-            return [cam.id, result.grant, api.getStreamUrl(cam.id, result.grant)] as const;
+            return [cam.id, result.grant, api.getStreamUrl(cam.id, result.grant), result.expiresIn] as const;
           } catch {
             return null;
           }
@@ -664,19 +654,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ]);
 
       if (cancelled) return;
-      const valid = cameraGrants.filter(Boolean) as Array<readonly [string, string, string]>;
+      const valid = cameraGrants.filter(Boolean) as Array<readonly [string, string, string, number]>;
       setStreamGrants(Object.fromEntries(valid.map(([cid, g]) => [cid, g])));
       setStreamUrls(Object.fromEntries(valid.map(([cid, , u]) => [cid, u])));
       setWsGrant(alertGrant?.grant || null);
+      const ttl = Math.min(alertGrant?.expiresIn || 30, ...valid.map(([, , , seconds]) => seconds || 30));
+      const partial = valid.length < cameraGrants.length;
+      refreshTimer = window.setTimeout(refreshBrowserGrants, partial ? 15000 : Math.max(10000, ttl * 800));
     };
 
     void refreshBrowserGrants();
-    const refreshTimer = window.setInterval(refreshBrowserGrants, 240_000);
     return () => {
       cancelled = true;
-      window.clearInterval(refreshTimer);
+      window.clearTimeout(refreshTimer);
     };
-  }, [currentUser?.accessToken, cams.map(cam => cam.id).join(',')]);
+  }, [currentUser?.accessToken, apiAvailable, cams.map(cam => `${cam.id}:${cam.online}`).join(',')]);
 
   // WebSocket Live Alerts Subscription (FR-5.2)
   useEffect(() => {
@@ -684,6 +676,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     let reconnectTimeout: any = null;
     let isCancelled = false;
 
+    let failures = 0;
+    setWebsocketConnected(false);
+    function scheduleReconnect() {
+      if (isCancelled || failures >= 6) return;
+      reconnectTimeout = window.setTimeout(connect, Math.min(30000, 1000 * 2 ** failures++));
+    }
     function connect() {
       if (isCancelled || !currentUser?.accessToken || !wsGrant) return;
       try {
@@ -693,6 +691,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (!isCancelled) setWebsocketConnected(true);
         };
         ws.onmessage = (event) => {
+          if (isCancelled) return;
+          failures = 0;
           try {
             const msg = JSON.parse(event.data);
             if (msg.event === 'new_alert' && msg.data) {
@@ -703,7 +703,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               if (!DEMO_MODE && isSimulationAlert(incoming)) return;
               setAlerts(prev => {
                 if (prev.some(a => a.id === incoming.id)) return prev;
-                return [incoming, ...prev];
+                return [incoming, ...prev].slice(0, 500);
               });
 
               // Audible notification cue, voice warning & OS desktop notification
@@ -769,6 +769,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               if (changed) {
                 cameraDetectionsRef.current = nextCamDets;
                 setCameraDetections(nextCamDets);
+                setLiveDetections(nextCamDets[activeCamIdRef.current] || []);
               }
             }
           } catch (e) {
@@ -778,14 +779,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ws.onerror = () => {
           if (!isCancelled) setWebsocketConnected(false);
         };
-        ws.onclose = () => {
+        ws.onclose = event => {
           if (!isCancelled) {
             setWebsocketConnected(false);
-            reconnectTimeout = setTimeout(connect, 3000);
+            if (event.code !== 1008) scheduleReconnect();
           }
         };
       } catch (e) {
-        if (!isCancelled) reconnectTimeout = setTimeout(connect, 3000);
+        scheduleReconnect();
       }
     }
 
@@ -908,7 +909,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
+  const webcamRequest = useRef(0);
   const startWebcam = async () => {
+    const requestId = ++webcamRequest.current;
     try {
       const targetCam = resolveWebcamCamera(cams);
       if (targetCam && activeCamId !== targetCam.id) {
@@ -918,6 +921,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
         audio: false
       });
+      if (!mountedRef.current || requestId !== webcamRequest.current) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
+      stream.getVideoTracks()[0]?.addEventListener('ended', () => {
+        if (requestId === webcamRequest.current) stopWebcam();
+      }, { once: true });
       const stopStream = (s: MediaStream | null) => {
         if (!s) return;
         const iv = streamIntervalsRef.current.get(s);
@@ -928,7 +938,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         s.getTracks().forEach(t => t.stop());
       };
-      stopStream(webcamStream);
+      stopStream(webcamStreamRef.current);
+      webcamStreamRef.current = stream;
       setWebcamStream(stream);
       setWebcamActive(true);
       setIsHardwareWebcam(true);
@@ -939,7 +950,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       showNotice('success', 'Hardware device webcam connected and streaming.');
     } catch (err: any) {
-      console.warn('Physical webcam request error:', err);
+      if (!mountedRef.current || requestId !== webcamRequest.current) return;
       const msg = err.name === 'NotAllowedError'
         ? 'Camera permission denied. Please click the lock or camera icon in your browser address bar to Allow camera access.'
         : (err.message || 'Camera access blocked or busy.');
@@ -963,6 +974,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const stopWebcam = () => {
+    ++webcamRequest.current;
+    const webcamStream = webcamStreamRef.current;
+    webcamStreamRef.current = null;
+    if (videoRef.current) videoRef.current.srcObject = null;
+    if (webcamCamId) {
+      delete cameraDetectionsRef.current[webcamCamId];
+      setCameraDetections({ ...cameraDetectionsRef.current });
+      if (activeCamIdRef.current === webcamCamId) setLiveDetections([]);
+    }
+    setWebcamFps(0);
     if (webcamStream) {
       const iv = streamIntervalsRef.current.get(webcamStream);
       if (iv !== undefined) {
@@ -976,54 +997,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setWebcamActive(false);
     setIsHardwareWebcam(false);
   };
-
-  // Request a hardware camera on mount. The generated tactical stream is
-  // restricted to VITE_DEMO_MODE so an offline deployment never shows a fake
-  // feed as if it were a connected sensor.
-  useEffect(() => {
-    let mounted = true;
-    async function initCameraByDefault() {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
-          audio: false
-        });
-        if (!mounted) {
-          stream.getTracks().forEach(t => t.stop());
-          return;
-        }
-        setWebcamStream(stream);
-        setWebcamActive(true);
-        setIsHardwareWebcam(true);
-        setWebcamError(null);
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          videoRef.current.play().catch(() => {});
-        }
-      } catch (err: any) {
-        console.warn('Physical camera auto-start unavailable:', err);
-        if (mounted && DEMO_MODE) {
-          const synStream = createTacticalStream();
-          if (synStream) {
-            setWebcamStream(synStream);
-            setWebcamActive(true);
-            setIsHardwareWebcam(false);
-            if (videoRef.current) {
-              videoRef.current.srcObject = synStream;
-              videoRef.current.play().catch(() => {});
-            }
-          }
-        } else if (mounted) {
-          setWebcamError(err?.message || 'No hardware camera is available.');
-        }
-      }
-    }
-    initCameraByDefault();
-
-    return () => {
-      mounted = false;
-    };
-  }, []); // Run ONCE on mount so stream is never terminated on cams state updates!
 
   // Synchronize video element whenever ref or stream is ready
   useEffect(() => {
@@ -1040,16 +1013,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const backendCams = cams.filter(
       c => c.online && !c.isLocal && !localStreams[c.id] && !localVideoUrls[c.id] && !isCamWebcamActive(c.id)
     );
-    if (!apiAvailable || backendCams.length === 0) {
+    if (!apiAvailable || websocketConnected || !currentUser?.accessToken || backendCams.length === 0 || !['monitor', 'camgrid'].includes(currentPage)) {
       return;
     }
     let cancelled = false;
+    let polling = false;
     const pollBackendDetections = async () => {
+      if (polling || document.hidden) return;
+      polling = true;
       const results = await Promise.allSettled(
         backendCams.map(cam =>
           api.getCameraDetections(cam.id, currentUser?.accessToken).then(res => ({ camId: cam.id, res }))
         )
       );
+      polling = false;
       if (cancelled) return;
 
       const nextMap: Record<string, DetectionBox[]> = { ...cameraDetectionsRef.current };
@@ -1062,7 +1039,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (Array.isArray(res.detections)) {
           nextMap[camId] = res.detections;
           anyUpdated = true;
-          latestEngine = res.detectorAvailable ? 'YOLO ONNX (Worker)' : 'Fixture Tracker';
+          if (camId === activeCamIdRef.current) latestEngine = res.detectorAvailable ? 'YOLO ONNX (Worker)' : 'Idle / unavailable';
         }
       }
 
@@ -1079,12 +1056,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     };
     void pollBackendDetections();
-    const timer = window.setInterval(pollBackendDetections, 450);
+    const timer = window.setInterval(pollBackendDetections, 1000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [cams, localStreams, localVideoUrls, apiAvailable, currentUser?.accessToken, isCamWebcamActive]);
+  }, [cams, localStreams, localVideoUrls, apiAvailable, currentUser?.accessToken, isCamWebcamActive, websocketConnected, currentPage]);
 
   // Helper: check if an HTMLVideoElement or HTMLImageElement has a decoded frame ready
   const isElementFrameReady = (el: HTMLVideoElement | HTMLImageElement | null | undefined): el is HTMLVideoElement | HTMLImageElement => {
@@ -1156,7 +1133,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   // Simultaneous Multi-Camera AI Object Detection Loop (round-robin WebGL COCO-SSD / local YOLO across ALL active feeds)
+  const hasClientFeed = Boolean(webcamStream || Object.keys(localStreams).length || Object.keys(localVideoUrls).length);
   useEffect(() => {
+    if (!hasClientFeed) {
+      setDetectorEngine('Idle');
+      return;
+    }
     let intervalId: any = null;
     let isProcessing = false;
     let disposed = false;
@@ -1169,7 +1151,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (disposed) return;
       let model = await loadCocoSsdModel();
       if (disposed) return;
-      setDetectorEngine(model ? 'COCO-SSD (WebGL)' : (apiAvailableRef.current ? 'YOLO ONNX (Local)' : 'Unavailable'));
+      setDetectorEngine(model ? 'COCO-SSD (WebGL)' : (apiAvailableRef.current ? 'YOLO ONNX (Server)' : 'Unavailable'));
 
       // 640x360 offscreen canvas for WebGL; compact 480x270 canvas for low-CPU backend fallback uploads
       const offscreenCanvas = document.createElement('canvas');
@@ -1189,13 +1171,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const candidateCams = allCams.filter(cam => {
           if (!cam.online) return false;
           const isClientFeed =
-            isWebcamCapable(cam) ||
+            (isWebcamCapable(cam) && webcamStreamRef.current && !streamIntervalsRef.current.has(webcamStreamRef.current)) ||
             Boolean(localStreamsRef.current[cam.id]) ||
             Boolean(localVideoUrlsRef.current[cam.id]) ||
             Boolean(cam.isLocal);
-          if (isClientFeed) return true;
-          // Non-local camera without fresh backend worker boxes falls back to client inspection if mounted
-          return !cameraDetectionsRef.current[cam.id];
+          return isClientFeed;
         });
 
         if (candidateCams.length === 0) return;
@@ -1328,7 +1308,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                     }
                   })
                   .catch(() => {
-                    // Silent non-blocking failure so object detection loop remains unaffected
+                    // Back off without blocking object detection.
+                    camState.lastWatchlistCheckAt = Date.now() + 29000;
+                    if (!disposed) showNotice('error', 'Reference matching unavailable. Retrying in 30 seconds.');
                   })
                   .finally(() => {
                     camState.watchlistInFlight = false;
@@ -1360,16 +1342,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (nowWall - lastGlobalBackendFallbackAt < 1500 || nowWall - camState.lastBackendFallbackAt < 1800) return;
             lastGlobalBackendFallbackAt = nowWall;
             camState.lastBackendFallbackAt = nowWall;
-            setDetectorEngine('YOLO ONNX (Local)');
+            setDetectorEngine('YOLO ONNX (Server)');
             if (fallbackCtx) {
               fallbackCtx.drawImage(offscreenCanvas, 0, 0, 480, 270);
             }
             const uploadTarget = fallbackCtx ? fallbackCanvas : offscreenCanvas;
             const blob = await new Promise<Blob | null>(resolve => uploadTarget.toBlob(resolve, 'image/jpeg', 0.72));
-            if (!blob) return;
+            if (!blob || disposed) return;
             const snapFile = new File([blob], `${detectionCam.id}_frame.jpg`, { type: 'image/jpeg' });
-            const targetId = !detectionCam.isLocal ? detectionCam.id : (allCams.find(c => !c.isLocal)?.id || detectionCam.id);
-            const res = await api.processSingleFrame(targetId, snapFile, accessTokenRef.current);
+            const targetId = detectionCam.isLocal
+              ? allCams.find(c => !c.isLocal && c.siteId === detectionCam.siteId)?.id
+              : detectionCam.id;
+            if (!targetId) {
+              setDetectorEngine('Unavailable');
+              return;
+            }
+            const res = await api.processSingleFrame(targetId, snapFile, accessTokenRef.current, undefined, !!detectionCam.isLocal);
+            if (disposed) return;
+            if (!res.detectorAvailable) {
+              setDetectorEngine('Unavailable');
+              return;
+            }
             predictions = (res.detections || []).map(d => {
               const [nx1, ny1, nx2, ny2] = d.normalizedBox;
               return {
@@ -1382,6 +1375,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             return;
           }
 
+          if (disposed) return;
           const boxes: DetectionBox[] = [];
           interface TrackedPerson { left: number; top: number; w: number; h: number; score: number; }
 
@@ -1672,7 +1666,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   camState.ruleCooldowns.set(latchKey, nowTime);
                   const snap = captureFrameWithBoxes(sourceEl, boxes, osdMeta);
                   const alertType = highestMatched.ruleType === 'loiter_zone' ? 'loiter' : 'intrusion';
-                  const matchedTrackId = matchedBox.trackId || activePersonTrackId || '#R-101';
+                  const matchedTrackId = matchedBox.trackId || activePersonTrackId || 'untracked';
                   const newAlert = mkAlert(
                     alertType,
                     detectionCam.id,
@@ -1680,7 +1674,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                     `Rule Triggered [${highestMatched.name}]: ${(matchedBox.class || 'TARGET').toUpperCase()} detected in ${highestMatched.ruleType.replace('_', ' ')} (${matchedTrackId})`,
                     false,
                     snap,
-                    Math.round((matchedBox.score || 0.75) * 100),
+                    Math.round((matchedBox.score ?? 0) * 100),
                     'detector',
                     detectionCam,
                     matchedTrackId,
@@ -1702,7 +1696,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   camState.ruleLatches.add(nearLatchKey);
                   camState.ruleCooldowns.set(nearLatchKey, nowTime);
                   const snap = captureFrameWithBoxes(sourceEl, boxes, osdMeta);
-                  const matchedTrackId = nearBox.trackId || activePersonTrackId || '#R-101';
+                  const matchedTrackId = nearBox.trackId || activePersonTrackId || 'untracked';
                   const newAlert = mkAlert(
                     'intrusion',
                     detectionCam.id,
@@ -1710,7 +1704,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                     `Fence Proximity Warning [${nearMatched.name}]: ${(nearBox.class || 'TARGET').toUpperCase()} approaching perimeter fence (${matchedTrackId})`,
                     false,
                     snap,
-                    Math.round((nearBox.score || 0.75) * 100),
+                    Math.round((nearBox.score ?? 0) * 100),
                     'detector',
                     detectionCam,
                     matchedTrackId,
@@ -1748,20 +1742,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
 
         } catch (err) {
-          console.error('Inference error:', err);
+          if (!disposed) {
+            setDetectorEngine('Unavailable');
+            console.warn('Inference unavailable:', err);
+          }
         } finally {
           isProcessing = false;
         }
       }, 85);
     }
 
-    startLoop();
+    void startLoop().catch(() => {
+      if (!disposed) {
+        setDetectorEngine('Unavailable');
+        showNotice('error', 'Could not load the camera processor. Reconnect the camera to retry.');
+      }
+    });
 
     return () => {
       disposed = true;
       if (intervalId) clearInterval(intervalId);
     };
-  }, []);
+  }, [hasClientFeed, currentUser?.accessToken]);
 
   // Demo Trigger "K" Key Shortcut (Rotating Firearms & Weapons)
   const demoWeaponCountRef = useRef<number>(0);
@@ -1770,7 +1772,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       showNotice('error', 'Synthetic alerts are disabled. Set VITE_DEMO_MODE=true to enable the demo trigger.');
       return;
     }
-    const targetCam = cams.find(c => c.id === activeCamId) || cams[0] || DEMO_CAMS[0];
+    const targetCam = cams.find(c => c.id === activeCamId) || cams[0];
+    if (!targetCam) return;
     const demoWeapons = [
       { label: '[SIMULATION] FIREARM: HANDGUN DETECTED 0.98', detail: '[SIMULATION] CRITICAL: Firearm Detected — Handgun Drawn near boundary (Demo [K])', score: 98 },
       { label: '[SIMULATION] FIREARM: ASSAULT RIFLE 0.96', detail: '[SIMULATION] CRITICAL: Firearm Detected — Tactical Rifle Sighted at border fence (Demo [K])', score: 96 },
@@ -1891,7 +1894,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
 
       const alert = mkAlert(type, cam.id, 0, details[type] || 'Security event detected', false, null, undefined, 'simulation', cam);
-      setAlerts(prev => [alert, ...prev]);
+      setAlerts(prev => [alert, ...prev].slice(0, 500));
     }, 12000);
 
     return () => clearInterval(simInterval);
@@ -1899,38 +1902,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   useEffect(() => {
     if (!currentUser?.accessToken && !DEMO_MODE) return;
-    const interval = setInterval(() => {
-      const pingStart = performance.now();
-      api.getReadiness().then(res => {
-        setReadiness(res);
-        setLatencyPingMs(Math.round(performance.now() - pingStart));
-        const recovering = !wasApiAvailableRef.current;
-        wasApiAvailableRef.current = true;
-        setApiAvailable(true);
-        if (recovering) {
-          void loadBackend();
-        }
-      }).catch(() => {
-        wasApiAvailableRef.current = false;
-        setApiAvailable(false);
-        setLatencyPingMs(null);
-      });
-      if (currentUser?.accessToken || DEMO_MODE) {
-        api.getMetrics(currentUser?.accessToken).then(res => {
-          setMetrics(res);
+    let cancelled = false;
+    let timer: number;
+    const refresh = async () => {
+      if (!document.hidden) {
+        const start = performance.now();
+        const [status, counters] = await Promise.all([
+          api.getReadiness().catch(() => null),
+          api.getMetrics(currentUser?.accessToken).catch(() => null),
+        ]);
+        if (cancelled) return;
+        const online = Boolean(status || counters);
+        const recovered = online && !wasApiAvailableRef.current;
+        wasApiAvailableRef.current = online;
+        setApiAvailable(online);
+        setReadiness(status);
+        setLatencyPingMs(online ? Math.round(performance.now() - start) : null);
+        if (counters) {
+          setMetrics(counters);
           setLastMetricsAt(Date.now());
-          const recovering = !wasApiAvailableRef.current;
-          wasApiAvailableRef.current = true;
-          setApiAvailable(true);
-          if (recovering) {
-            void loadBackend();
-          }
-        }).catch(() => {
-          // Retain last valid metrics on transient failure
-        });
+        }
+        if (recovered) await loadBackend();
       }
-    }, 5000);
-    return () => clearInterval(interval);
+      if (!cancelled) timer = window.setTimeout(refresh, 5000);
+    };
+    timer = window.setTimeout(refresh, 5000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [currentUser?.accessToken, loadBackend]);
 
   const toggleArmed = () => setArmed(prev => !prev);
@@ -2037,7 +2037,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const closeFullscreen = () => setFullscreenCamId(null);
 
   const addAlert = (alert: Alert) => {
-    setAlerts(prev => [alert, ...prev]);
+    if (localVideoUrlsRef.current[alert.camId]) {
+      alert = { ...alert, provenance: 'simulation', detail: '[FILE REPLAY] ' + alert.detail };
+    }
+    setAlerts(prev => [alert, ...prev].slice(0, 500));
 
     // Audible alarm, voice warning & desktop notification
     if (armedRef.current) {
@@ -2168,6 +2171,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     try {
       const updated = await api.toggleCamera(id, currentUser?.accessToken);
+      if (!updated.online && id === webcamCamId) stopWebcam();
       setCams(prev => prev.map(c => c.id === id ? { ...c, ...updated } : c));
       showNotice('success', `Camera ${updated.name || id} is now ${updated.online ? 'Online' : 'Offline'}.`);
     } catch (err: any) {
@@ -2201,30 +2205,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const filtered = prev.filter(c => c.id !== newCam.id);
         return [...filtered, newCam];
       });
-      // Generate media grant immediately for live streaming
-      if (currentUser?.accessToken) {
-        try {
-          const result = await api.issueCameraMediaGrant(newCam.id, currentUser.accessToken);
-          setStreamGrants(prev => ({
-            ...prev,
-            [newCam.id]: result.grant
-          }));
-          setStreamUrls(prev => ({
-            ...prev,
-            [newCam.id]: api.getStreamUrl(newCam.id, result.grant)
-          }));
-        } catch {
-          setStreamUrls(prev => ({
-            ...prev,
-            [newCam.id]: api.getStreamUrl(newCam.id)
-          }));
-        }
-      } else {
-        setStreamUrls(prev => ({
-          ...prev,
-          [newCam.id]: api.getStreamUrl(newCam.id)
-        }));
-      }
       setActiveCamId(newCam.id);
       showNotice('success', `RTSP Camera registered & activated: ${newCam.name}`);
       return newCam;
@@ -2244,6 +2224,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const id = `local-${feed.type}-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
     const newCam: Camera = {
       id,
+      siteId: activeSiteIdRef.current,
       name: feed.name,
       location:
         feed.type === 'cam'
@@ -2267,7 +2248,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (feed.type === 'cam' && feed.stream) {
       localStreamsRef.current = { ...localStreamsRef.current, [id]: feed.stream };
       setLocalStreams(localStreamsRef.current);
-      setWebcamActive(true);
       setWebcamError(null);
     } else if (feed.type === 'file' && feed.url) {
       localVideoUrlsRef.current = { ...localVideoUrlsRef.current, [id]: feed.url };
@@ -2499,9 +2479,48 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const logout = () => {
+    accessTokenRef.current = undefined;
+    stopWebcam();
+    clearLocalCameraFeeds();
+    soundService.stopSiren();
+    setCams([]);
+    setAlerts([]);
+    setCameraFenceStatus({});
+    cameraFenceStatusRef.current = {};
+    cameraDetectionsRef.current = {};
+    setCameraDetections({});
+    setLiveDetections([]);
+    setLastMetricsAt(null);
+    setLatencyPingMs(null);
+    setIsFenceBreached(false);
+    setFenceStatus('clear');
+    setMetrics(null);
+    setReadiness(null);
+    setApiAvailable(false);
+    setWsGrant(null);
+    setStreamGrants({});
+    setStreamUrls({});
+    setWatchlistEntries([]);
+    watchlistEntriesRef.current = [];
+    setFenceRules([]);
+    setActiveLightboxAlert(null);
+    setActivePatrolAlert(null);
+    setFullscreenCamId(null);
     setCurrentUser(null);
     localStorage.removeItem('ibvap_auth');
   };
+
+  const logoutRef = useRef(logout);
+  logoutRef.current = logout;
+  useEffect(() => {
+    const expire = (event: Event) => {
+      if (!accessTokenRef.current || (event as CustomEvent).detail !== `Bearer ${accessTokenRef.current}`) return;
+      logoutRef.current();
+      showNotice('error', 'Your session expired. Sign in again to reconnect.');
+    };
+    window.addEventListener('ibvap:unauthorized', expire);
+    return () => window.removeEventListener('ibvap:unauthorized', expire);
+  }, []);
 
   const switchRoleDemo = async (role: 'operator' | 'supervisor' | 'admin') => {
     if (!DEMO_MODE) {
