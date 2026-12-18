@@ -48,13 +48,18 @@ if DATABASE_URL.startswith("sqlite"):
 elif ".pooler.supabase.com" in DATABASE_URL or ":6543" in DATABASE_URL:
     engine = create_engine(
         DATABASE_URL,
+        hide_parameters=True,
         connect_args={"connect_timeout": 10},
         poolclass=NullPool,
     )
 else:
     engine = create_engine(
         DATABASE_URL,
+        hide_parameters=True,
         connect_args={"connect_timeout": 10},
+        pool_size=3,
+        max_overflow=2,
+        pool_timeout=10,
         pool_pre_ping=True,
         pool_recycle=300,
     )
@@ -123,6 +128,7 @@ def ensure_schema_compatibility() -> None:
             connection.execute(text("ALTER TABLE alerts ADD COLUMN event_fingerprint VARCHAR(64)"))
 
         for col_name, col_sql in [
+            ("archived_cam_id", "VARCHAR"),
             ("verification_status", "VARCHAR(32) DEFAULT 'verified_ai'"),
             ("supporting_detections", "INTEGER DEFAULT 1"),
             ("first_detected_at", timestamp_type),

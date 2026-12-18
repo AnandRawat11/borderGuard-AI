@@ -563,8 +563,8 @@ docker run --rm --env-file .env -p 8000:8000 borderguard-ai:local
 ```
 
 Supported cloud deployment layouts:
-- **Single-Container Docker (Render / Railway / VPS):** Use [render.yaml](render.yaml) or [Dockerfile](Dockerfile) — FastAPI serves both the API and built BorderGuard AI React SPA from one origin.
-- **Split Hosting (Vercel / Netlify + Render / Railway):** Deploy `frontend/` to Vercel ([vercel.json](frontend/vercel.json)) or Netlify ([_redirects](frontend/public/_redirects)) with `VITE_API_BASE=https://<your-backend-host>`, and set `IBVAP_CORS_ORIGINS=https://<your-frontend-host>` on the backend.
+- **Single-Container Docker (Render / Railway / VPS):** Use [Dockerfile](Dockerfile) with the default build arguments — FastAPI serves both the API and built BorderGuard AI React SPA from one origin.
+- **Split Hosting (Vercel / Netlify + Render / Railway):** The [Render blueprint](render.yaml) selects the API-only, on-demand exhibition profile. See [DEMO_CHECKLIST.md](DEMO_CHECKLIST.md) before deployment. Deploy `frontend/` to Vercel ([vercel.json](frontend/vercel.json)) or Netlify ([_redirects](frontend/public/_redirects)) with `VITE_API_BASE=https://<your-backend-host>`, and set `IBVAP_CORS_ORIGINS=https://<your-frontend-host>` on the backend.
 
 For production deployments, mount persistent volumes for evidence/backups or connect managed PostgreSQL (Supabase), supply explicit `IBVAP_JWT_SECRET` / `IBVAP_AES_KEY_B64` / `IBVAP_C2_SECRET` / `IBVAP_BACKUP_SECRET`, and terminate TLS at a reverse proxy or platform edge.
 

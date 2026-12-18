@@ -37,7 +37,8 @@ test('api client exposes RTSP onboarding probe and aiDetection supports offline 
 
   assert.match(api, /testCameraOnboarding/);
   assert.match(api, /cameras\/onboard-test/);
-  assert.match(api, /low_light=/);
+  assert.match(api, /params\.set\('low_light', String\(lowLight\)\)/);
+  assert.match(api, /params\.set\('analysis_only', 'true'\)/);
   assert.match(camConfig, /probeResult\?\.measuredFps/);
   assert.match(viewport, /lowLightApplied/);
   assert.match(aiDet, /VITE_TFJS_MODEL_URL/);

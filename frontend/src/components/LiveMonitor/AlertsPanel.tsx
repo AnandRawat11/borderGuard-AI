@@ -62,7 +62,7 @@ export const AlertsPanel: React.FC<AlertsPanelProps> = ({ onCollapse }) => {
         </div>
 
         {/* Filter Pills */}
-        <div className="flex gap-1 overflow-x-auto no-scrollbar pb-0.5">
+        <div className="flex flex-wrap gap-1 pb-0.5">
           {filterButtons.map(fb => (
             <button
               key={fb.id}

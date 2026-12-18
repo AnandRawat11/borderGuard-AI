@@ -1,6 +1,7 @@
 from typing import Dict, List, Optional
 from fastapi import WebSocket
 import json
+import asyncio
 
 
 class ConnectionManager:
@@ -17,7 +18,7 @@ class ConnectionManager:
 
     async def connect(self, ws: WebSocket, site_ids: Optional[List[str]] = None):
         await ws.accept()
-        self._connections[ws] = list(site_ids) if site_ids else ["*"]
+        self._connections[ws] = list(site_ids) if site_ids is not None else ["*"]
 
     def disconnect(self, ws: WebSocket):
         self._connections.pop(ws, None)
@@ -35,11 +36,16 @@ class ConnectionManager:
             if not self._site_allowed(ws, site_id):
                 continue
             try:
-                await ws.send_text(payload)
+                await asyncio.wait_for(ws.send_text(payload), timeout=3)
             except Exception:
                 dead.append(ws)
         for ws in dead:
             self.disconnect(ws)
+            try:
+                await asyncio.wait_for(ws.close(code=1013), timeout=1)
+            except (RuntimeError, OSError, TimeoutError, AttributeError):
+                # A failed send often means the peer already closed the transport.
+                continue
 
     async def broadcast(self, message: dict, site_id: Optional[str] = None):
         """Broadcast an arbitrary event envelope to authorized dashboard clients."""
@@ -48,7 +54,9 @@ class ConnectionManager:
     async def broadcast_alert(self, alert_dict: dict):
         """Push a new alert to authorized connected dashboards within <=2s."""
         site_id = alert_dict.get("siteId") or alert_dict.get("site_id")
-        await self._send_json({"event": "new_alert", "data": alert_dict}, site_id=site_id)
+        # Evidence stays behind the audited, site-scoped evidence endpoint.
+        summary = {k: v for k, v in alert_dict.items() if k != "snapshot"}
+        await self._send_json({"event": "new_alert", "data": summary}, site_id=site_id)
 
     async def broadcast_telemetry(self, telemetry_dict: dict, camera_sites: Optional[Dict[str, str]] = None):
         """Push real-time worker telemetry updates filtered by authorized site access."""
@@ -56,10 +64,10 @@ class ConnectionManager:
         raw_telem = telemetry_dict.get("worker_telemetry") or {}
         for ws in list(self._connections.keys()):
             allowed = self._connections.get(ws, [])
-            if camera_sites and "*" not in allowed and isinstance(raw_telem, dict):
+            if camera_sites is not None and "*" not in allowed and isinstance(raw_telem, dict):
                 filtered_telem = {
                     cid: data for cid, data in raw_telem.items()
-                    if camera_sites.get(cid, "site-alpha") in allowed
+                    if camera_sites.get(cid) in allowed
                 }
                 msg = {
                     "event": "telemetry_update",
@@ -72,11 +80,16 @@ class ConnectionManager:
             else:
                 msg = {"event": "telemetry_update", "data": telemetry_dict}
             try:
-                await ws.send_text(json.dumps(msg, default=str))
+                await asyncio.wait_for(ws.send_text(json.dumps(msg, default=str)), timeout=3)
             except Exception:
                 dead.append(ws)
         for ws in dead:
             self.disconnect(ws)
+            try:
+                await asyncio.wait_for(ws.close(code=1013), timeout=1)
+            except (RuntimeError, OSError, TimeoutError, AttributeError):
+                # A failed send often means the peer already closed the transport.
+                continue
 
 
 manager = ConnectionManager()

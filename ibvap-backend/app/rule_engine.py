@@ -20,7 +20,7 @@ from urllib.parse import urlparse
 from datetime import datetime, timezone
 import asyncio
 from collections import OrderedDict
-from threading import RLock
+from threading import RLock, BoundedSemaphore, Thread
 from typing import List, Dict, Tuple, Optional, Any
 from sqlalchemy.orm import Session
 
@@ -163,6 +163,32 @@ c2_retry_queue: List[Dict] = []
 c2_delivery_log: List[Dict] = []
 _c2_lock = RLock()
 _C2_MAX_LOG_ENTRIES = 500
+_c2_slots = BoundedSemaphore(2)
+
+
+def _queue_delivery(alert_id, payload):
+    """Bound background HTTP work and keep excess deliveries visible for manual retry."""
+    if not _c2_slots.acquire(blocking=False):
+        with _c2_lock:
+            c2_retry_queue.append({
+                "alert_id": alert_id, "site_id": payload["site_id"], "payload": payload,
+                "status": "dead_letter", "last_error": "Delivery capacity reached",
+                "attempts": 0, "idempotency_key": f"IDEMP-{alert_id}", "next_retry": time.time(),
+            })
+            del c2_retry_queue[:-_C2_MAX_LOG_ENTRIES]
+        return
+
+    def deliver():
+        try:
+            dispatch_to_c2_sync(alert_id, payload)
+        finally:
+            _c2_slots.release()
+
+    try:
+        Thread(target=deliver, name="C2-delivery", daemon=True).start()
+    except RuntimeError:
+        _c2_slots.release()
+        raise
 
 
 def generate_alert_id() -> str:
@@ -740,7 +766,7 @@ def evaluate_track_against_rules_sync(
                 source_frame_time=now_ts,
                 evidence_hash=content_hash if content_hash else None,
                 event_fingerprint=event_fingerprint,
-                verification_status="verified_ai",
+                verification_status="verified_ai" if alert_provenance == "detector" else "simulation",
                 supporting_detections=1,
                 first_detected_at=now_ts,
                 last_detected_at=now_ts,
@@ -748,6 +774,7 @@ def evaluate_track_against_rules_sync(
                 snapshot_enc=encrypted_snapshot,
             )
             db.add(alert)
+            db.flush()
 
             # 2. Create EvidenceAsset record (FR-8.1)
             if frame_bytes and encrypted_snapshot:
@@ -777,7 +804,7 @@ def evaluate_track_against_rules_sync(
                 logger.warning(f"[ENRICHMENT WARNING] Non-blocking recommendation error: {enrich_ex}")
 
             # 4. Dispatch to Real C2 Tactical Network
-            if rule.severity == "high":
+            if rule.severity == "high" and alert_provenance == "detector":
                 c2_payload = {
                     "alert_id": alert.id,
                     "site_id": site_id,
@@ -790,17 +817,12 @@ def evaluate_track_against_rules_sync(
                     "evidence_hash": content_hash,
                     "provenance": alert_provenance
                 }
-                # Dispatch in background thread
-                import threading
-                threading.Thread(
-                    target=dispatch_to_c2_sync,
-                    args=(alert.id, c2_payload),
-                    daemon=True
-                ).start()
+                _queue_delivery(alert.id, c2_payload)
 
             # 5. Broadcast to WebSocket
             out = schemas.AlertOut(
                 id=alert.id,
+                site_id=alert.site_id,
                 type=alert.type,
                 sev=alert.sev,
                 cam_id=alert.cam_id,
@@ -821,7 +843,7 @@ def evaluate_track_against_rules_sync(
             )
             _dispatch_ws_alert(out)
 
-            logger.info(f"[DETECTOR RULE] Emitted real alert {alert.id} ({alert.type}) on {camera.id}")
+            logger.info("Emitted %s alert %s on %s", alert_provenance, alert.id, camera.id)
             return alert
 
     return None
@@ -888,6 +910,7 @@ def create_tamper_alert_sync(
     # Broadcast via WebSocket
     out = schemas.AlertOut(
         id=alert.id,
+        site_id=alert.site_id,
         type=alert.type,
         sev=alert.sev,
         cam_id=alert.cam_id,
@@ -972,6 +995,7 @@ async def trigger_periodic_rule_events():
 
                 alert = models.Alert(
                     id=alert_id,
+                    site_id=cam.site_id,
                     type=type_,
                     sev=sev,
                     cam_id=cam.id,
@@ -991,10 +1015,12 @@ async def trigger_periodic_rule_events():
                     snapshot_enc=encrypted_snapshot,
                 )
                 db.add(alert)
+                db.flush()
 
                 if frame_bytes and encrypted_snapshot:
                     db.add(models.EvidenceAsset(
                         id=f"EVD-{alert_id}",
+                        site_id=cam.site_id,
                         alert_id=alert.id,
                         camera_id=cam.id,
                         asset_type="snapshot",
@@ -1010,6 +1036,7 @@ async def trigger_periodic_rule_events():
 
                 out = schemas.AlertOut(
                     id=alert.id,
+                    site_id=alert.site_id,
                     type=alert.type,
                     sev=alert.sev,
                     cam_id=alert.cam_id,
@@ -1131,6 +1158,7 @@ def evaluate_weapon_threat_sync(
         snapshot_enc=encrypted_snapshot,
     )
     db.add(alert)
+    db.flush()
 
     if frame_bytes and encrypted_snapshot:
         evidence_asset = models.EvidenceAsset(

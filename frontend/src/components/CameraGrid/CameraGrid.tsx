@@ -1,8 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { motion } from 'motion/react';
 import { useApp } from '../../context/AppContext';
-import { api } from '../../services/api';
-import { getSceneSvg } from '../../services/mockScenes';
 import { Camera, DetectionBox } from '../../types';
 import { SpatialOverlay, SPATIAL_SPRING } from '../Spatial/MotionPrimitives';
 import { PageHeader } from '../PageHeader';
@@ -116,7 +114,7 @@ const HardwareCameraCard: React.FC<HardwareCameraCardProps> = ({
             {camFenceState === 'breach'
               ? 'BREACH'
               : c.online
-              ? (localVideoUrl ? 'FILE AI' : isWebcam ? 'AI LIVE' : 'LIVE')
+              ? (localVideoUrl ? 'FILE' : isWebcam ? (hasStreamOrLocal ? 'CAMERA' : 'DISCONNECTED') : streamFailed ? 'UNAVAILABLE' : c.sourceType === 'fixture' ? 'FIXTURE / DEMO' : 'NETWORK')
               : 'OFFLINE'}
           </span>
           <span className="font-bold truncate">{c.name}</span>
@@ -197,7 +195,7 @@ const HardwareCameraCard: React.FC<HardwareCameraCardProps> = ({
           </>
         ) : (
           <>
-            {!streamFailed && (
+            {streamUrl && !streamFailed && (
               <img
                 ref={el => {
                   imgRef.current = el;
@@ -212,11 +210,15 @@ const HardwareCameraCard: React.FC<HardwareCameraCardProps> = ({
               />
             )}
             {renderDetectionBoxes()}
-            {streamFailed && (
-              <div
-                className="absolute inset-0 w-full h-full"
-                dangerouslySetInnerHTML={{ __html: getSceneSvg(c.scene) }}
-              />
+            {(!streamUrl || streamFailed) && (
+              <div className="absolute inset-0 z-10 flex items-center justify-center bg-black/80 text-sm text-white">
+                {streamFailed ? (
+                  <button className="rounded-lg border px-3 py-2" onClick={e => {
+                    e.stopPropagation();
+                    setStreamFailed(false);
+                  }}>Stream unavailable - Retry</button>
+                ) : 'Waiting for stream authorization'}
+              </div>
             )}
           </>
         )
@@ -267,6 +269,8 @@ export const CameraGrid: React.FC = () => {
     isCamWebcamActive,
     isHardwareWebcam,
     startWebcam,
+    stopWebcam,
+    telemetryFreshness,
     openFullscreen,
     metrics,
     showNotice,
@@ -339,7 +343,13 @@ export const CameraGrid: React.FC = () => {
   // Compute feed counts
   const hasLocalFeeds = cams.some(c => c.isLocal);
   const totalActiveOnWall = cams.length;
-  const connectedCamsCount = cams.filter(c => c.online).length;
+  const connectedCamsCount = cams.filter(c => {
+    if (!c.online) return false;
+    if (localStreams[c.id]?.active || localVideoUrls[c.id]) return true;
+    if (isCamWebcamActive(c.id)) return webcamStream?.active;
+    const worker = metrics?.cameraTelemetry[c.id];
+    return telemetryFreshness === 'live' && worker && !worker.lastError && worker.processedFrames > 0;
+  }).length;
   const rtspStreamsCount = cams.filter(c => c.sourceType === 'rtsp' || !!c.rtspUrl).length;
   const simulatedOrFilesCount = cams.filter(c => c.sourceType === 'file').length;
 
@@ -488,6 +498,11 @@ export const CameraGrid: React.FC = () => {
           </span>
         }
       >
+        {webcamStream && (
+          <button onClick={stopWebcam} className="h-8 px-2.5 rounded-[8px] border border-primary-border text-xs font-semibold whitespace-nowrap">
+            Stop camera
+          </button>
+        )}
         {/* Layout Matrix Selector */}
         <div className="flex items-center bg-surface/75 border border-border-default p-0.5 rounded-[9px] gap-0.5 h-8">
           {([
@@ -555,7 +570,7 @@ export const CameraGrid: React.FC = () => {
           {/* 1. SECTOR & LOCAL CAMERAS */}
           {cams.map(c => {
             const isWebcam = isCamWebcamActive(c.id);
-            const fpsVal = isWebcam ? (webcamFps || 0) : !c.online ? 0 : (metrics?.cameraTelemetry?.[c.id]?.fps ?? c.fps);
+            const fpsVal = isWebcam ? (webcamFps || 0) : !c.online ? 0 : (metrics?.cameraTelemetry?.[c.id]?.fps ?? 0);
 
             return (
               <HardwareCameraCard
@@ -568,7 +583,7 @@ export const CameraGrid: React.FC = () => {
                 localVideoUrl={localVideoUrls[c.id]}
                 isHardwareWebcam={isHardwareWebcam}
                 startWebcam={startWebcam}
-                streamUrl={streamUrls[c.id] || api.getStreamUrl(c.id)}
+                streamUrl={streamUrls[c.id] || ''}
                 onSnapshot={handleSnapshot}
                 onFullscreen={openFullscreen}
                 onRemove={handleRemoveFeed}

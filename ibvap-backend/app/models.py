@@ -82,6 +82,7 @@ class Alert(Base):
     type = Column(String, nullable=False)             # intrusion|watchlist|anpr|loiter|night|weapon
     sev = Column(String, nullable=False)               # high|med|low
     cam_id = Column(String, ForeignKey("cameras.id", ondelete="SET NULL"), nullable=True)
+    archived_cam_id = Column(String, nullable=True)  # Preserve original ledger input after camera deletion.
     cam_name = Column(String)
     location = Column(String)
     confidence = Column(Integer)

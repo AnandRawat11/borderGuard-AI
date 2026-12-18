@@ -8,10 +8,20 @@ services:
     envVars:
       - key: IBVAP_ENV
         value: production
+      # Vercel serves the SPA. Set true at build time for a combined deployment.
       - key: IBVAP_SERVE_FRONTEND
+        value: "false"
+      - key: LOW_MEMORY_MODE
         value: "true"
-      - key: PORT
-        value: "8000"
+      # Exhibition profile. Continuous monitoring deployments must set this false.
+      - key: IBVAP_STREAM_ON_DEMAND
+        value: "true"
+      - key: IBVAP_STREAM_IDLE_SECONDS
+        value: "15"
+      - key: IBVAP_ALLOW_REGISTRATION
+        value: "false"
+      - key: IBVAP_FIXTURE_MODE
+        value: "false"
       - key: DATABASE_URL
         sync: false
       - key: SUPABASE_URL

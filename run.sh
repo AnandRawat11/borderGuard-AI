@@ -32,13 +32,10 @@ echo "=========================================================="
 echo "🛡️  STARTING IBVAP TACTICAL DEFENSE PLATFORM"
 echo "=========================================================="
 
-# 1. Clean up any existing processes on ports 8000 & 3000
-echo "[-] Checking ports 8000 & 3000..."
-PIDS=$(lsof -ti :8000 -ti :3000 2>/dev/null)
-if [ -n "$PIDS" ]; then
-  echo "[-] Freeing existing processes on ports 8000/3000: $PIDS"
-  kill -9 $PIDS 2>/dev/null
-  sleep 1
+# Never terminate an unrelated process already using a development port.
+if command -v lsof >/dev/null && lsof -nP -iTCP:8000 -iTCP:3000 -sTCP:LISTEN >/dev/null; then
+  echo "Port 8000 or 3000 is in use. Stop the conflicting service first." >&2
+  exit 1
 fi
 
 # 2. Check the project-local Python virtual environment
@@ -56,14 +53,18 @@ fi
 # 3. Start Backend
 echo "[-] Starting FastAPI Backend on http://localhost:8000..."
 cd "$BACKEND_DIR" || exit 1
-"$PYTHON_BIN" -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload &
+backend_args=(--host 127.0.0.1 --port 8000 --no-access-log)
+if [ "${IBVAP_ENV:-development}" != "production" ]; then
+  backend_args+=(--reload)
+fi
+"$PYTHON_BIN" -m uvicorn app.main:app "${backend_args[@]}" &
 BACKEND_PID=$!
 echo "[+] Backend PID: $BACKEND_PID"
 
 # 4. Start Frontend
 echo "[-] Starting Vite Frontend on http://localhost:3000..."
 cd "$FRONTEND_DIR" || exit 1
-npm run dev -- --host 0.0.0.0 --port 3000 &
+node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 3000 --strictPort &
 FRONTEND_PID=$!
 echo "[+] Frontend PID: $FRONTEND_PID"
 
@@ -75,7 +76,9 @@ for attempt in {1..30}; do
     break
   fi
   if [ "$attempt" -eq 30 ]; then
-    echo "[!] Services did not become ready in time. Check the logs above."
+    echo "[!] Services did not become ready in time. Check the logs above." >&2
+    kill "$BACKEND_PID" "$FRONTEND_PID" 2>/dev/null
+    exit 1
   fi
   sleep 1
 done
@@ -95,11 +98,8 @@ echo ""
 cleanup() {
   echo ""
   echo "[-] Shutting down IBVAP servers..."
-  kill -9 "$BACKEND_PID" "$FRONTEND_PID" 2>/dev/null
-  PIDS=$(lsof -ti :8000 -ti :3000 2>/dev/null)
-  if [ -n "$PIDS" ]; then
-    kill -9 $PIDS 2>/dev/null
-  fi
+  kill "$BACKEND_PID" "$FRONTEND_PID" 2>/dev/null
+  wait "$BACKEND_PID" "$FRONTEND_PID" 2>/dev/null
   echo "[+] Servers stopped."
   exit 0
 }

@@ -30,7 +30,7 @@ def _canonical_alert_payload(alert: models.Alert) -> str:
         "id": alert.id,
         "type": alert.type,
         "sev": alert.sev,
-        "cam_id": alert.cam_id,
+        "cam_id": alert.cam_id if alert.cam_id is not None else getattr(alert, "archived_cam_id", None),
         "confidence": alert.confidence,
         "track_id": alert.track_id,
         "detail_enc": alert.detail_enc,
@@ -86,15 +86,12 @@ def verify_chain(db: Session) -> LedgerVerifyResult:
     the CURRENT alert row data. If any alert was edited directly in the DB
     (bypassing the API), the recomputed hash for that record — and every
     record after it — will no longer match what's stored, per FR-10.2/10.3."""
-    records = db.query(models.LedgerRecord).order_by(models.LedgerRecord.seq.asc()).all()
-
-    if not records:
-        return LedgerVerifyResult(
-            intact=True, checked_records=0, message="Ledger is empty — nothing to verify yet."
-        )
+    records = db.query(models.LedgerRecord).order_by(models.LedgerRecord.seq.asc()).yield_per(100)
 
     expected_prev = GENESIS_HASH
+    count = 0
     for rec in records:
+        count += 1
         alert = db.query(models.Alert).filter(models.Alert.id == rec.alert_id).first()
         if alert is None:
             return LedgerVerifyResult(
@@ -131,6 +128,6 @@ def verify_chain(db: Session) -> LedgerVerifyResult:
 
     return LedgerVerifyResult(
         intact=True,
-        checked_records=len(records),
-        message=f"Chain intact across {len(records)} record(s). No tampering detected.",
+        checked_records=count,
+        message=f"Chain intact across {count} record(s). No tampering detected." if count else "Ledger is empty.",
     )

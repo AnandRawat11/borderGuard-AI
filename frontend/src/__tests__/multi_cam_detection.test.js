@@ -18,10 +18,13 @@ test('AppContext polls backend detections concurrently and maintains isolated pe
   assert.match(ctx, /cameraDetectionsRef\.current/);
 });
 
-test('CamViewport supports simultaneous All Live Multi-Cam Grid and Single Focus view with per-camera overlays', () => {
+test('CamViewport supports simultaneous feeds in Multi-Cam Grid and Single Focus view with per-camera overlays', () => {
   const viewport = readSource('components/LiveMonitor/CamViewport.tsx');
   assert.match(viewport, /LiveCameraStage/);
-  assert.match(viewport, /All Live/);
+  assert.match(viewport, /All feeds/);
+  assert.match(viewport, /\[FIXTURE\]/);
+  assert.match(viewport, /\[FILE\]/);
+  assert.match(viewport, /\[SIM\]/);
   assert.match(viewport, /ti-layout-grid/);
   assert.match(viewport, /cameraFenceStatus/);
   assert.match(viewport, /registerCameraElement/);

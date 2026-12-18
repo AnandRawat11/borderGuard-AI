@@ -117,7 +117,7 @@ class YOLODetector:
         self.last_low_light_applied = False
 
         if not model_path:
-            env_model_path = (os.getenv("IBVAP_DETECTOR_MODEL_PATH") or "").strip()
+            env_model_path = (os.getenv("IBVAP_DETECTOR_MODEL_PATH") or os.getenv("IBVAP_MODEL_PATH") or "").strip()
             if env_model_path:
                 model_path = env_model_path
             else:
@@ -131,6 +131,10 @@ class YOLODetector:
                         break
 
         self.model_path = model_path
+        if not model_path or not os.path.isfile(model_path):
+            import logging
+            logging.getLogger(__name__).error("YOLO weights missing at %s", model_path or "default model path")
+            return
 
         if model_path and os.path.exists(model_path):
             try:
@@ -203,7 +207,7 @@ class YOLODetector:
             raise RuntimeError("YOLODetector has no active inference backend")
 
         # Convert to float32 numpy array
-        outputs = outputs.astype(np.float32)
+        outputs = outputs.astype(np.float32, copy=False)
 
         boxes = []
         confidences = []

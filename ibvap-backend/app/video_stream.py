@@ -4,6 +4,9 @@ Supports RTSP network streams, recorded video fixtures, and OpenCV tactical scen
 with Drop-Oldest bounded backpressure, telemetry metrics, and worker failure isolation.
 """
 import time
+import asyncio
+from functools import wraps
+from pathlib import Path
 import math
 import random
 import cv2
@@ -31,13 +34,69 @@ os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp|stime
 logger = logging.getLogger("ibvap.video")
 _detector_lock = threading.Lock()
 _workers_lock = threading.Lock()
+_lifecycle_lock = threading.RLock()
+_probe_slots = threading.BoundedSemaphore(2)
+LOW_MEMORY = os.getenv("LOW_MEMORY_MODE", "false").lower() in ("1", "true", "yes")
+
+
+def _serialized_lifecycle(fn):
+    @wraps(fn)
+    def wrapped(*args, **kwargs):
+        with _lifecycle_lock:
+            return fn(*args, **kwargs)
+    return wrapped
+
+
+def _setting(name, default, lo, hi):
+    try:
+        return max(lo, min(hi, int(os.getenv(name, default))))
+    except ValueError:
+        logger.warning("Invalid %s, using %s", name, default)
+        return default
+
+
+def _open_network(source, timeout_ms=5000):
+    return cv2.VideoCapture(source, cv2.CAP_FFMPEG, [
+        cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, timeout_ms,
+        cv2.CAP_PROP_READ_TIMEOUT_MSEC, timeout_ms,
+    ])
+
 _closed_cameras: set = set()
+
+
+def memory_snapshot():
+    """Linux process and cgroup counters in bytes. Missing or unlimited values stay null."""
+    def counter(*names):
+        for name in names:
+            try:
+                value = int(Path("/sys/fs/cgroup", name).read_text().strip())
+                return value if value < 2 ** 60 else None
+            except (OSError, ValueError):
+                continue
+        return None
+
+    process = {}
+    try:
+        for line in Path("/proc/self/status").read_text().splitlines():
+            if line.startswith(("VmRSS:", "VmHWM:")):
+                key, value, _ = line.split()
+                process[key] = int(value) * 1024
+    except (OSError, ValueError):
+        logger.debug("Linux process counters unavailable")
+    return {
+        "rss": process.get("VmRSS:"),
+        "peak_rss": process.get("VmHWM:"),
+        "container": counter("memory.current", "memory/memory.usage_in_bytes"),
+        "container_peak": counter("memory.peak", "memory/memory.max_usage_in_bytes"),
+        "container_limit": counter("memory.max", "memory/memory.limit_in_bytes"),
+    }
 
 
 def _mask_uri(uri: str) -> str:
     """Mask credentials in a URI for safe display in logs, errors, and status frames."""
     if not uri or "://" not in uri:
         return uri
+    uri = uri.split("?", 1)[0].split("#", 1)[0]
     scheme, rest = uri.split("://", 1)
     if "@" not in rest:
         return uri
@@ -134,7 +193,7 @@ def probe_rtsp_stream(source_url: str, timeout_seconds: float = 3.5) -> Dict[str
     def _run_probe():
         cap = None
         try:
-            cap = cv2.VideoCapture(validated_url, cv2.CAP_FFMPEG)
+            cap = _open_network(validated_url, int(timeout_seconds * 1000))
             if not cap or not cap.isOpened():
                 result["error"] = f"Unable to open stream endpoint {masked}"
                 return
@@ -165,7 +224,16 @@ def probe_rtsp_stream(source_url: str, timeout_seconds: float = 3.5) -> Dict[str
                 except Exception:
                     pass
 
-    worker = threading.Thread(target=_run_probe, daemon=True)
+    if not _probe_slots.acquire(blocking=False):
+        return {**result, "error": "Camera probes busy. Retry shortly."}
+
+    def bounded_probe():
+        try:
+            _run_probe()
+        finally:
+            _probe_slots.release()
+
+    worker = threading.Thread(target=bounded_probe, daemon=True)
     worker.start()
     worker.join(timeout=max(0.5, float(timeout_seconds)))
     if worker.is_alive():
@@ -262,12 +330,14 @@ class VideoCaptureWorker:
     """Asynchronous video ingestion and analytics worker (FR-1, FR-2)."""
     def __init__(self, cam_id: str, source_uri: str, max_queue_size: Optional[int] = None, session_factory=None):
         self.cam_id = cam_id
+        self.viewers = 0
+        self.last_view = time.monotonic()
         self.source_uri = source_uri
         self.session_factory = session_factory or SessionLocal
-        resolved_qsize = max_queue_size if max_queue_size is not None else int(os.getenv("IBVAP_CAPTURE_QUEUE_MAXSIZE", "6"))
-        self.queue = BoundedFrameQueue(maxsize=max(2, resolved_qsize))
+        resolved_qsize = max_queue_size if max_queue_size is not None else _setting("IBVAP_CAPTURE_QUEUE_MAXSIZE", 1 if LOW_MEMORY else 6, 1, 30)
+        self.queue = BoundedFrameQueue(maxsize=max(1, resolved_qsize))
         self.tracker = ObjectTracker(cam_id)
-        self.detector = get_detector_instance()
+        self.detector = None  # Load only on the first usable frame.
         
         self.running = False
         self.cap = None
@@ -285,9 +355,13 @@ class VideoCaptureWorker:
         self.last_detector_error: Optional[str] = None
         self.processed_frames = 0
         self.night_mode = False
-        self.max_capture_fps = max(2.0, float(os.getenv("IBVAP_STREAM_MAX_FPS", "15")))
-        self.inference_stride = max(1, int(os.getenv("IBVAP_INFERENCE_STRIDE", "4")))
-        self.min_inference_interval = max(0.05, float(os.getenv("IBVAP_MIN_INFERENCE_INTERVAL", "0.25")))
+        self.max_capture_fps = _setting("IBVAP_STREAM_MAX_FPS", 10 if LOW_MEMORY else 15, 2, 60)
+        self.max_edge = _setting("IBVAP_STREAM_MAX_EDGE", 960 if LOW_MEMORY else 1920, 320, 4096)
+        self.inference_stride = _setting("IBVAP_INFERENCE_STRIDE", 4, 1, 120)
+        try:
+            self.min_inference_interval = max(0.05, float(os.getenv("IBVAP_MIN_INFERENCE_INTERVAL", "0.25")))
+        except ValueError:
+            self.min_inference_interval = 0.25
         self._last_inference_at = 0.0
         self._next_inference_at = 0.0
         
@@ -369,9 +443,8 @@ class VideoCaptureWorker:
         while self.running:
             cap = None
             try:
-                if self.source_uri.startswith(("rtsp://", "rtsps://")):
-                    os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp|stimeout;5000000|threads;1"
-                    cap = cv2.VideoCapture(self.source_uri, cv2.CAP_FFMPEG)
+                if self.source_uri.startswith(("rtsp://", "rtsps://", "http://", "https://")):
+                    cap = _open_network(self.source_uri)
                 else:
                     cap = cv2.VideoCapture(self.source_uri)
 
@@ -388,13 +461,6 @@ class VideoCaptureWorker:
                         f"Cannot connect to RTSP stream at: {_mask_uri(self.source_uri)}\nEnsure camera is powered on and accessible on network.\nRetrying connection in background...",
                         is_error=True
                     )
-                    with self._cap_lock:
-                        if self.cap:
-                            try:
-                                self.cap.release()
-                            except Exception:
-                                pass
-                            self.cap = None
                     if self._stop_event.wait(retry_delay):
                         break
                     retry_delay = min(retry_delay * 1.5, 10.0)
@@ -415,14 +481,14 @@ class VideoCaptureWorker:
                         src_fps = 0.0
                 if is_local_file:
                     target_fps = max(5.0, min(src_fps if src_fps > 0.0 else 25.0, 30.0))
-                    frame_interval = 1.0 / target_fps
+                    frame_interval = 1.0 / (min(target_fps, self.max_capture_fps) if LOW_MEMORY else target_fps)
                 else:
                     frame_interval = 1.0 / self.max_capture_fps
 
                 while self.running and cap.isOpened():
                     loop_t0 = time.time()
                     ret, frame = cap.read()
-                    if not ret:
+                    if not ret or frame is None or not frame.size:
                         if not self.running:
                             break
                         # For video file fixture, loop back to beginning
@@ -446,6 +512,10 @@ class VideoCaptureWorker:
                             break
 
                     consecutive_file_failures = 0
+                    edge = max(frame.shape[:2])
+                    if edge > self.max_edge:
+                        scale = self.max_edge / edge
+                        frame = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
                     self.queue.push(frame, time.time())
                     elapsed_read = time.time() - loop_t0
                     sleep_time = frame_interval - elapsed_read
@@ -465,18 +535,16 @@ class VideoCaptureWorker:
                 if self._stop_event.wait(2.0):
                     break
             finally:
+                # Only the capture thread may release a native handle in use by read().
                 with self._cap_lock:
-                    if self.cap:
-                        try:
-                            self.cap.release()
-                        except Exception:
-                            pass
-                        self.cap = None
-                    elif cap is not None:
-                        try:
-                            cap.release()
-                        except Exception:
-                            pass
+                    self.cap = None
+                if cap is not None:
+                    try:
+                        cap.release()
+                    except Exception:
+                        logger.exception("Capture release failed for %s", self.cam_id)
+            if self.running and self.last_error:
+                self._stop_event.wait(retry_delay)
 
     def _process_loop(self):
         from .rule_engine import evaluate_track_against_rules_sync
@@ -504,7 +572,8 @@ class VideoCaptureWorker:
                 is_local_fixture = bool(self.source_uri and os.path.exists(self.source_uri))
                 now_inf = time.time()
                 stride_hit = (self.processed_frames % self.inference_stride == 0)
-                run_inference = stride_hit and (True if is_local_fixture else (now_inf >= self._next_inference_at))
+                # Preserve deterministic fixture cadence outside the constrained profile.
+                run_inference = stride_hit and ((is_local_fixture and not LOW_MEMORY) or now_inf >= self._next_inference_at)
 
                 if run_inference:
                     self._last_inference_at = now_inf
@@ -513,6 +582,8 @@ class VideoCaptureWorker:
                     detections: List[Dict[str, Any]] = []
                     inference_error = False
 
+                    if self.detector is None:
+                        self.detector = get_detector_instance()
                     if self.detector.is_loaded:
                         try:
                             with _detector_lock:
@@ -560,6 +631,9 @@ class VideoCaptureWorker:
                                     "provenance": "simulation",
                                 })
 
+                    if is_local_fixture:
+                        for detection in detections:
+                            detection.setdefault("provenance", "fixture")
                     inf_elapsed_s = time.time() - t0
                     # Adaptive duty-cycle cooling: guarantee CPU headroom after slow ONNX passes
                     self._next_inference_at = time.time() + max(self.min_inference_interval, inf_elapsed_s * 1.5)
@@ -574,7 +648,7 @@ class VideoCaptureWorker:
                         self.last_updated_at = time.time()
 
                     # Evaluate active tracks against DB rules in isolated session
-                    if active_tracks:
+                    if active_tracks and not inference_error and self.running:
                         with self._state_lock:
                             current_frame_bytes = self.last_frame_bytes
                         db = self.session_factory()
@@ -671,23 +745,17 @@ class VideoCaptureWorker:
     def stop(self):
         self.running = False
         self._stop_event.set()
-        if self._capture_thread and self._capture_thread.is_alive():
-            try:
-                self._capture_thread.join(timeout=1.5)
-            except Exception:
-                pass
-        if self._process_thread and self._process_thread.is_alive():
-            try:
-                self._process_thread.join(timeout=1.5)
-            except Exception:
-                pass
-        with self._cap_lock:
-            if self.cap:
-                try:
-                    self.cap.release()
-                except Exception:
-                    pass
-                self.cap = None
+        for thread in (self._capture_thread, self._process_thread):
+            if thread and thread.is_alive() and thread is not threading.current_thread():
+                thread.join(timeout=6)
+                if thread.is_alive():
+                    logger.warning("Worker %s still stopping", thread.name)
+        with self.queue._lock:
+            self.queue._queue.clear()
+        with self._state_lock:
+            self.last_frame_bytes = None
+            self.last_detections = []
+            self.last_tracks = []
 
 
 class CameraStreamGenerator:
@@ -792,6 +860,7 @@ generators: Dict[str, CameraStreamGenerator] = {}
 workers: Dict[str, VideoCaptureWorker] = {}
 
 
+@_serialized_lifecycle
 def mark_camera_active(cam_id: str):
     """Clear a camera ID from the closed-camera registry when recreated or started."""
     cid_lower = cam_id.lower()
@@ -807,6 +876,7 @@ def is_camera_active(cam_id: str) -> bool:
         return cam_id not in _closed_cameras and cid_lower not in _closed_cameras
 
 
+@_serialized_lifecycle
 def get_or_create_worker(cam_id: str, source_uri: str) -> VideoCaptureWorker:
     cid_lower = cam_id.lower()
     to_stop = None
@@ -816,6 +886,7 @@ def get_or_create_worker(cam_id: str, source_uri: str) -> VideoCaptureWorker:
         existing = workers.get(cam_id) or workers.get(cid_lower)
         if existing:
             if existing.source_uri == source_uri and existing.running:
+                existing.last_view = time.monotonic()
                 return existing
             to_stop = existing
             workers.pop(cam_id, None)
@@ -831,6 +902,7 @@ def get_or_create_worker(cam_id: str, source_uri: str) -> VideoCaptureWorker:
     return worker
 
 
+@_serialized_lifecycle
 def stop_worker(cam_id: str):
     cid_lower = cam_id.lower()
     worker = None
@@ -843,6 +915,7 @@ def stop_worker(cam_id: str):
         worker.stop()
 
 
+@_serialized_lifecycle
 def cleanup_camera_state(cam_id: str):
     """Stop worker, discard generator/tracker caches, and signal active MJPEG streams to exit."""
     cid_lower = cam_id.lower()
@@ -860,10 +933,22 @@ _standalone_detector: Optional[YOLODetector] = None
 _standalone_trackers: Dict[str, ObjectTracker] = {}
 
 
+@_serialized_lifecycle
+def reap_idle_workers():
+    idle_seconds = _setting("IBVAP_STREAM_IDLE_SECONDS", 15, 5, 3600)
+    for cid, worker in list(workers.items()):
+        with worker._state_lock:
+            idle = not worker.viewers and time.monotonic() - worker.last_view >= idle_seconds
+        if idle:
+            stop_worker(cid)
+
+
 def get_detector_instance() -> YOLODetector:
     global _standalone_detector
     if _standalone_detector is None:
-        _standalone_detector = YOLODetector()
+        with _detector_lock:
+            if _standalone_detector is None:
+                _standalone_detector = YOLODetector()
     return _standalone_detector
 
 
@@ -959,8 +1044,14 @@ def get_camera_frame(cam_id: str) -> bytes:
         w = workers.get(cam_id) or workers.get(cid_lower)
     if w is not None:
         with w._state_lock:
-            if w.last_frame_bytes:
-                return w.last_frame_bytes
+            w.last_view = time.monotonic()
+            return w.last_frame_bytes or b""
+
+    # Avoid a database round trip per simulated frame per viewer.
+    with _workers_lock:
+        gen = generators.get(cid_lower)
+    if gen is not None:
+        return gen.generate_frame()[0]
 
     # 2. Check if camera exists in DB with an rtsp_url
     try:
@@ -969,11 +1060,10 @@ def get_camera_frame(cam_id: str) -> bytes:
         db = SessionLocal()
         try:
             cam = db.query(Camera).filter(Camera.id.in_([cam_id, cid_lower])).first()
-            if cam and cam.rtsp_url and cam.rtsp_url.strip():
+            if cam and cam.online and cam.rtsp_url and cam.rtsp_url.strip():
                 worker = get_or_create_worker(cam.id, cam.rtsp_url.strip())
                 with worker._state_lock:
-                    if worker.last_frame_bytes:
-                        return worker.last_frame_bytes
+                    return worker.last_frame_bytes or b""
         finally:
             db.close()
     except Exception as db_err:
@@ -997,7 +1087,12 @@ def get_camera_frame(cam_id: str) -> bytes:
 
 
 def step_single_frame(cam_id: str) -> Tuple[bytes, List[Dict], int]:
-    """Advance video feed by exactly 1 frame and return (frame_bytes, detections, frame_idx)."""
+    """Read a worker frame when present. Only simulated scenes can be manually advanced."""
+    with _workers_lock:
+        worker = workers.get(cam_id) or workers.get(cam_id.lower())
+    if worker is not None:
+        with worker._state_lock:
+            return worker.last_frame_bytes or b"", list(worker.last_detections), worker.processed_frames
     cid_lower = cam_id.lower()
     with _workers_lock:
         _closed_cameras.discard(cam_id)
@@ -1023,6 +1118,7 @@ def process_single_frame(
     db: Any,
     camera: Optional[Any] = None,
     low_light: Optional[bool] = None,
+    stateless: bool = False,
 ) -> Dict[str, Any]:
     """
     Synchronously ingest and process a single camera frame at a time.
@@ -1046,7 +1142,7 @@ def process_single_frame(
     enhance_opt: Optional[bool] = low_light if low_light is not None else (True if is_night_scene else None)
     low_light_applied = False
     tamper_info = check_camera_health_and_tampering(frame, is_night=is_night_scene)
-    if tamper_info and db and camera:
+    if tamper_info and db and camera and not stateless:
         try:
             from .rule_engine import create_tamper_alert_sync
             create_tamper_alert_sync(db, camera, tamper_info, frame_bytes)
@@ -1065,48 +1161,18 @@ def process_single_frame(
     else:
         detector_available = False
         detector_error = "Detector model not loaded"
-        # Fallback: check generator last detections if synthetic camera
-        cid_lower = cam_id.lower()
-        if cid_lower in generators and getattr(generators[cid_lower], "last_detections", None):
-            raw_dets = generators[cid_lower].last_detections
-            for rd in raw_dets:
-                box_vals = rd.get("box", [0, 0, 0, 0])
-                rx, ry, rw, rh = box_vals
-                # Convert percentage box to pixel coordinates [x1, y1, x2, y2]
-                px1 = int((rx / 100.0) * w)
-                py1 = int((ry / 100.0) * h)
-                px2 = int(((rx + rw) / 100.0) * w)
-                py2 = int(((ry + rh) / 100.0) * h)
-                bw_px = max(1, px2 - px1)
-                bh_px = max(1, py2 - py1)
-                detections.append({
-                    "class_name": rd.get("class_name", "person"),
-                    "confidence": float(rd.get("confidence", 0.93)),
-                    "box": [px1, py1, px2, py2],
-                    "box_px": [px1, py1, bw_px, bh_px],
-                    "norm_box": [
-                        round(max(0.0, min(1.0, px1 / w)), 4),
-                        round(max(0.0, min(1.0, py1 / h)), 4),
-                        round(max(0.0, min(1.0, px2 / w)), 4),
-                        round(max(0.0, min(1.0, py2 / h)), 4),
-                    ],
-                    "provenance": "simulation",
-                })
-        # NOTE: The former contour-based "visual saliency" fallback has been
-        # removed.  It fabricated class labels (person/car/object) and
-        # confidence scores from edge detection, which is not a valid
-        # detection source and could produce misleading results.
 
     # Tracker state (tracked in 0-100% image-plane coordinates matching FenceRule)
-    with _workers_lock:
-        if cam_id not in _standalone_trackers:
-            _standalone_trackers[cam_id] = ObjectTracker(camera_id=cam_id)
-        tracker = _standalone_trackers[cam_id]
-    active_tracks = tracker.update(_detections_to_tracker_input(detections, w, h))
+    tracker_inputs = _detections_to_tracker_input(detections, w, h)
+    active_tracks = []
+    if not stateless:
+        with _workers_lock:
+            if cam_id not in _standalone_trackers:
+                _standalone_trackers[cam_id] = ObjectTracker(camera_id=cam_id)
+            active_tracks = _standalone_trackers[cam_id].update(tracker_inputs)
 
     # Format output detections (associating active track IDs by IoU where matched)
     from .tracker import compute_iou
-    tracker_inputs = _detections_to_tracker_input(detections, w, h)
     formatted_detections: List[Dict[str, Any]] = []
     for d, td in zip(detections, tracker_inputs):
         box = d.get("box", [0, 0, 0, 0])
@@ -1138,7 +1204,7 @@ def process_single_frame(
 
     # Evaluate rules across every active track in this frame (never abort on first match)
     alert_created = None
-    if camera and active_tracks:
+    if camera and active_tracks and detector_available:
         from .rule_engine import evaluate_track_against_rules_sync, evaluate_weapon_threat_sync
         for trk in active_tracks:
             alert = evaluate_track_against_rules_sync(db, camera, trk, frame_bytes)
@@ -1192,7 +1258,7 @@ def get_camera_detections(cam_id: str) -> Dict[str, Any]:
             "lastError": worker.last_error,
             "updatedAt": updated_at,
         }
-    detector = get_detector_instance()
+    detector = _standalone_detector
     return {
         "camId": cam_id,
         "detections": [],
@@ -1205,16 +1271,27 @@ def get_camera_detections(cam_id: str) -> Dict[str, Any]:
     }
 
 
-def stream_mjpeg(cam_id: str):
-    """Generator yielding MJPEG multipart frames until camera stops or client disconnects."""
+async def stream_mjpeg(cam_id: str, expires_at: Optional[float] = None):
+    """Stream one worker's latest JPEG. Count subscriptions even during backpressure."""
+    with _workers_lock:
+        worker = workers.get(cam_id) or workers.get(cam_id.lower())
+        if worker:
+            with worker._state_lock:
+                worker.viewers += 1
     try:
-        while is_camera_active(cam_id):
-            frame_bytes = get_camera_frame(cam_id)
-            if not is_camera_active(cam_id):
-                break
+        while is_camera_active(cam_id) and (expires_at is None or time.time() < expires_at):
+            if worker:
+                if not worker.running:
+                    break
+                with worker._state_lock:
+                    frame_bytes = worker.last_frame_bytes
+            else:
+                frame_bytes = await asyncio.to_thread(get_camera_frame, cam_id)
             if frame_bytes:
-                yield (b'--frame\r\n'
-                       b'Content-Type: image/jpeg\r\n\r\n' + frame_bytes + b'\r\n')
-            time.sleep(0.08)  # ~12 FPS
-    except GeneratorExit:
-        return
+                yield (b'--frame\r\nContent-Type: image/jpeg\r\n\r\n' + frame_bytes + b'\r\n')
+            await asyncio.sleep(0.08)
+    finally:
+        if worker:
+            with worker._state_lock:
+                worker.viewers -= 1
+                worker.last_view = time.monotonic()

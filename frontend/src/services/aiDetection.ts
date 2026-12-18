@@ -25,14 +25,27 @@ export async function loadCocoSsdModel(timeoutMs = 25000): Promise<cocoSsd.Objec
         const loadConfig: cocoSsd.ModelConfig = customModelUrl
           ? { base: 'mobilenet_v2', modelUrl: customModelUrl }
           : { base: 'mobilenet_v2' };
-        const model = await Promise.race([
-          cocoSsd.load(loadConfig),
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('COCO-SSD model load timed out')), timeoutMs)
-          ),
-        ]);
-        detectorStatus = 'ready';
-        return model;
+        let timeout: number | undefined;
+        let timedOut = false;
+        const loading = cocoSsd.load(loadConfig).then(model => {
+          if (timedOut) model.dispose();
+          return model;
+        });
+        try {
+          const model = await Promise.race([
+            loading,
+            new Promise<never>((_, reject) => {
+              timeout = window.setTimeout(() => {
+                timedOut = true;
+                reject(new Error('COCO-SSD model load timed out'));
+              }, timeoutMs);
+            }),
+          ]);
+          detectorStatus = 'ready';
+          return model;
+        } finally {
+          window.clearTimeout(timeout);
+        }
       } catch (err) {
         console.warn('[AI] COCO-SSD unavailable (will allow backend YOLO fallback):', err);
         detectorStatus = 'unavailable';

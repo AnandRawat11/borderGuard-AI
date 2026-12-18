@@ -1008,7 +1008,7 @@ export const Analytics: React.FC = () => {
                             <span className="text-[9.5px] text-txt-muted block uppercase">Integrity Status</span>
                             <span className={`font-bold flex items-center gap-1 ${a.evidenceHash ? 'text-status-success' : 'text-txt-muted'}`}>
                               <i className={`ti ${a.evidenceHash ? 'ti-lock' : 'ti-clock'} text-xs`} />
-                              <span>{a.evidenceHash ? 'SHA-256 Verified' : 'Pending Hash'}</span>
+                              <span>{a.evidenceHash ? 'SHA-256 recorded' : 'No hash recorded'}</span>
                             </span>
                           </div>
                           <div className="p-2.5 min-w-0">

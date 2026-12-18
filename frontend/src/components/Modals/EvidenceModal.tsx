@@ -1,12 +1,24 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useApp, TYPE_META } from '../../context/AppContext';
-import { getSceneSvg } from '../../services/mockScenes';
 import { api } from '../../services/api';
 import { SpatialOverlay } from '../Spatial/MotionPrimitives';
 
 export const EvidenceModal: React.FC = () => {
   const { activeLightboxAlert, closeLightbox, markReviewed, cams, currentUser, showNotice } = useApp();
   const [recommendation, setRecommendation] = useState<any>(null);
+  const [evidence, setEvidence] = useState<{ id: string; snapshot?: string; error?: boolean } | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    setEvidence(null);
+    if (!activeLightboxAlert || activeLightboxAlert.snapshot || !currentUser?.accessToken) return;
+    let cancelled = false;
+    const id = activeLightboxAlert.id;
+    void api.getEvidence(id, currentUser.accessToken)
+      .then(result => { if (!cancelled) setEvidence({ id, snapshot: result.snapshot }); })
+      .catch(() => { if (!cancelled) setEvidence({ id, error: true }); });
+    return () => { cancelled = true; };
+  }, [activeLightboxAlert?.id, activeLightboxAlert?.snapshot, currentUser?.accessToken, attempt]);
+
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -35,6 +47,8 @@ export const EvidenceModal: React.FC = () => {
   if (!activeLightboxAlert) return null;
 
   const a = activeLightboxAlert;
+  const result = evidence?.id === a.id ? evidence : null;
+  const snapshot = a.snapshot || result?.snapshot;
   const meta = TYPE_META[a.type] || TYPE_META.intrusion;
   const cam = cams.find(c => c.id === a.camId);
   const isThreat = a.type === 'watchlist' || a.type === 'weapon' || a.sev === 'high';
@@ -63,7 +77,7 @@ export const EvidenceModal: React.FC = () => {
     showNotice('success', `Forensic evidence record ${a.id} downloaded.`);
   };
 
-  const verificationLabel = (a.reviewed || a.verificationStatus === 'officer_reviewed')
+  const verificationLabel = !isDetector ? 'Simulation / fixture' : (a.reviewed || a.verificationStatus === 'officer_reviewed')
     ? 'Officer-Reviewed Alert'
     : a.type === 'weapon'
     ? (a.verificationStatus === 'potential' ? 'Potential Weapon Detection' : 'Verified AI Weapon Alert')
@@ -138,39 +152,23 @@ export const EvidenceModal: React.FC = () => {
         <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
           {/* Level 5 Operational Evidence Viewport (Strictly opaque dark, unblurred) */}
           <div className="w-full aspect-[16/9] rounded-[10px] overflow-hidden border border-border-default bg-[#050d17] relative shadow-inner">
-            {a.snapshot ? (
+            {snapshot ? (
               <img
-                src={a.snapshot}
+                src={snapshot}
                 alt="Forensic Frame Snapshot"
                 className="w-full h-full object-cover block"
               />
             ) : (
-              <>
-                <div
-                  className="absolute inset-0"
-                  dangerouslySetInnerHTML={{ __html: getSceneSvg(cam?.scene || 'fence') }}
-                />
-                <div className="cv-vignette absolute inset-0" />
-                <div className="scanlines absolute inset-0" />
-
-                <div
-                  className={`dbox ${isThreat ? 'threat' : ''}`}
-                  style={{
-                    left: `${(cam?.anchor.left || 44) - 6}%`,
-                    top: `${(cam?.anchor.top || 46) - 4}%`,
-                    width: `${(cam?.anchor.w || 10) + 12}%`,
-                    height: `${(cam?.anchor.h || 24) + 8}%`,
-                    zIndex: 2
-                  }}
-                >
-                  <div className="dbox-tag">{!isDetector ? '[SIM] ' : ''}{a.type.toUpperCase()} {a.confidence}%</div>
-                </div>
-              </>
+              <div className="absolute inset-0 flex items-center justify-center text-slate-300">
+                {result?.error ? (
+                  <button onClick={() => setAttempt(n => n + 1)}>Evidence unavailable. Retry</button>
+                ) : !result && currentUser?.accessToken ? 'Loading evidence...' : 'No snapshot recorded'}
+              </div>
             )}
 
             <div className="absolute top-2.5 right-2.5 z-[3] flex items-center gap-1.5 bg-black/80 px-2.5 py-1 rounded-lg text-[9.5px] font-bold text-white border border-white/20 font-mono">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-              {a.snapshot ? 'LIVE SNAPSHOT' : isDetector ? 'DETECTOR CAPTURE' : 'SIMULATION FRAME'}
+              {!isDetector ? 'SIMULATION' : snapshot ? 'RECORDED SNAPSHOT' : 'EVENT RECORD'}
             </div>
 
             <div className="absolute bottom-2.5 left-2.5 z-[3] font-mono text-[9.5px] text-slate-300 bg-black/80 px-2.5 py-1 rounded-lg border border-white/20 truncate">

@@ -55,7 +55,7 @@ export const WatchlistPage: React.FC = () => {
     setError(null);
     try {
       const [response, statusRes] = await Promise.all([
-        api.getWatchlist(siteId, currentUser?.accessToken),
+        api.getWatchlist(siteId, currentUser?.accessToken, true),
         api.getWatchlistStatus(siteId, currentUser?.accessToken).catch(() => ({
           siteId,
           matcherAvailable: false,

@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '../../context/AppContext';
-import { getSceneSvg } from '../../services/mockScenes';
 import { api, SingleFrameAnalysis } from '../../services/api';
 import { soundService } from '../../services/soundService';
 import { isWebcamCapable } from '../../utils/camera';
@@ -244,7 +243,7 @@ const LiveCameraStage: React.FC<LiveCameraStageProps> = ({
       {/* Live MJPEG Stream for RTSP / Fixture feeds from FastAPI Backend */}
       {tileCam.online && !isTileWebcam && !camVideoUrl && (
         <>
-          {!streamFailed && (
+          {streamUrl && !streamFailed && (
             <img
               ref={el => {
                 onRegisterElement(tileCam.id, el);
@@ -258,12 +257,16 @@ const LiveCameraStage: React.FC<LiveCameraStageProps> = ({
               onError={() => setStreamFailed(true)}
             />
           )}
-          {streamFailed && (
-            <div
-              className="absolute inset-0 z-0"
-              dangerouslySetInnerHTML={{ __html: getSceneSvg(tileCam.scene) }}
-            />
-          )}
+          {(!streamUrl || streamFailed) && (
+              <div className="absolute inset-0 z-10 flex items-center justify-center bg-black/80 text-sm text-white">
+                {streamFailed ? (
+                  <button className="rounded-lg border px-3 py-2" onClick={e => {
+                    e.stopPropagation();
+                    setStreamFailed(false);
+                  }}>Stream unavailable - Retry</button>
+                ) : 'Waiting for stream authorization'}
+              </div>
+            )}
         </>
       )}
 
@@ -332,7 +335,7 @@ const LiveCameraStage: React.FC<LiveCameraStageProps> = ({
               ? 'BREACH DETECTED'
               : (camFenceState === 'near_warning'
                   ? 'BUFFER ZONE'
-                  : `PERIMETER SECURE${!compact && enabledRulesCount > 0 ? ` · ${enabledRulesCount} RULE(S)` : ''}`)}
+                  : `NO ACTIVE BREACH${!compact && enabledRulesCount > 0 ? ` · ${enabledRulesCount} RULE(S)` : ''}`)}
           </span>
         ) : (
         <div
@@ -350,7 +353,7 @@ const LiveCameraStage: React.FC<LiveCameraStageProps> = ({
               ? 'BREACH DETECTED'
               : (camFenceState === 'near_warning'
                   ? 'BUFFER ZONE'
-                  : `PERIMETER SECURE${!compact && enabledRulesCount > 0 ? ` · ${enabledRulesCount} RULE(S)` : ''}`)}
+                  : `NO ACTIVE BREACH${!compact && enabledRulesCount > 0 ? ` · ${enabledRulesCount} RULE(S)` : ''}`)}
           </span>
         </div>
         )
@@ -363,7 +366,7 @@ const LiveCameraStage: React.FC<LiveCameraStageProps> = ({
             <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${
               camFenceState === 'breach' ? 'bg-rose-400 animate-ping' : 'bg-emerald-400 animate-pulse'
             }`} />
-            <span className="truncate">{tileCam.name}</span>
+            <span className="truncate">{tileCam.sourceType === 'fixture' ? '[FIXTURE] ' : camVideoUrl ? '[FILE] ' : isTileWebcam && camStream && !isHardwareWebcam && !tileCam.isLocal ? '[SIM] ' : ''}{tileCam.name}</span>
             {!compact && watchlistCount > 0 && (
               <span className="ml-1 px-1.5 py-0.2 rounded bg-rose-500/20 text-[9px] text-rose-200 border border-rose-400/30 shrink-0">
                 Watchlist ({watchlistCount})
@@ -496,6 +499,7 @@ export const CamViewport: React.FC<CamViewportProps> = ({ alertsCollapsed = fals
     triggerWeaponDemo,
     toggleCamNight,
     startWebcam,
+    stopWebcam,
     currentUser,
     streamUrls,
     streamGrants,
@@ -657,7 +661,7 @@ export const CamViewport: React.FC<CamViewportProps> = ({ alertsCollapsed = fals
       const result = await api.stepFrame(cam.id, currentUser?.accessToken);
       const url = api.getGrantedFrameUrl(cam.id, streamGrants[cam.id]);
       replaceFrozenFrameUrl(url);
-      setStepInfo(`Stepped to Frame #${result.frameIndex} (${result.detectionsCount} detections)`);
+      setStepInfo(`Frame #${result.frameIndex} (${result.detectionsCount} detections)`);
       try {
         const res = await api.processSingleFrame(cam.id, undefined, currentUser?.accessToken, cam.night ? true : undefined);
         setAnalysisResult(res);
@@ -681,6 +685,7 @@ export const CamViewport: React.FC<CamViewportProps> = ({ alertsCollapsed = fals
       setIsProcessing(true);
       const objectUrl = URL.createObjectURL(file);
       replaceFrozenFrameUrl(objectUrl);
+      setAnalysisResult(null);
       setStepInfo(`Analyzing uploaded image: ${file.name}...`);
 
       // 1. Client-Side Neural AI Detection (MobileNetV2 COCO-SSD)
@@ -692,10 +697,13 @@ export const CamViewport: React.FC<CamViewportProps> = ({ alertsCollapsed = fals
       });
 
       let clientDets: any[] = [];
+      let clientAvailable = false;
       try {
         const { loadCocoSsdModel } = await import('../../services/aiDetection');
         const model = await loadCocoSsdModel();
+        const started = performance.now();
         const rawPredictions = model ? await model.detect(img, 15, 0.42) : [];
+        clientAvailable = Boolean(model);
         const predictions = rawPredictions.filter(p => p.class === 'person' ? p.score >= 0.50 : p.score >= 0.42);
         if (predictions && predictions.length > 0) {
           clientDets = predictions.map(p => {
@@ -719,7 +727,7 @@ export const CamViewport: React.FC<CamViewportProps> = ({ alertsCollapsed = fals
             numDetections: clientDets.length,
             alertTriggered: clientDets.some(d => d.className === 'knife' || d.className === 'scissors'),
             alertType: clientDets.some(d => d.className === 'knife') ? 'weapon' : undefined,
-            processingTimeMs: 24,
+            processingTimeMs: Math.round(performance.now() - started),
             detectorModel: 'MobileNetV2-COCO-SSD'
           });
           setStepInfo(`MobileNet AI: ${clientDets.length} target${clientDets.length !== 1 ? 's' : ''}`);
@@ -743,6 +751,9 @@ export const CamViewport: React.FC<CamViewportProps> = ({ alertsCollapsed = fals
               clientDets.some(d => d.className === 'knife' || d.className === 'scissors'),
               clientDets.some(d => d.className === 'knife') ? 'weapon' : undefined,
             );
+          } else if (res.detectorAvailable === false) {
+            setAnalysisResult(null);
+            setStepInfo('Detector unavailable. Check the server model and retry.');
           } else if (clientDets.length === 0) {
             setAnalysisResult(res);
             setStepInfo(`0 targets detected (${res.processingTimeMs}ms)${res.lowLightApplied ? ' · CLAHE' : ''}`);
@@ -766,7 +777,7 @@ export const CamViewport: React.FC<CamViewportProps> = ({ alertsCollapsed = fals
           clientDets.some(d => d.className === 'knife') ? 'weapon' : undefined,
         );
       } else {
-        setStepInfo('0 targets detected (local image)');
+        setStepInfo(clientAvailable ? '0 targets detected (local image)' : 'Image detector unavailable. Retry when connected.');
       }
     } catch (err: any) {
       console.error(err);
@@ -867,9 +878,7 @@ export const CamViewport: React.FC<CamViewportProps> = ({ alertsCollapsed = fals
     ? analysisBoxes
     : camBoxes.length > 0
     ? camBoxes
-    : isCurrentCamWebcam
-    ? liveDetections
-    : liveDetections.length > 0
+    : isCurrentCamWebcam && webcamActive
     ? liveDetections
     : (demoMode && !apiAvailable ? simBoxes : []);
 
@@ -908,13 +917,19 @@ export const CamViewport: React.FC<CamViewportProps> = ({ alertsCollapsed = fals
     ? webcamFps
     : !cam.online
     ? 0
-    : (metrics?.cameraTelemetry?.[cam.id]?.fps ?? cam.fps);
+    : (metrics?.cameraTelemetry?.[cam.id]?.fps ?? 0);
 
   const formatCamTabLabel = (rawName: string) =>
     rawName.split('·')[0].trim().replace(/\.(mp4|mov|webm|mkv|avi)$/i, '');
 
   const openAlertsCount = alerts.filter(a => !a.reviewed && (a.state || 'open') === 'open').length;
-  const onlineCamsCount = cams.filter(c => c.online).length;
+  const onlineCamsCount = cams.filter(c => {
+    if (!c.online) return false;
+    if (localStreams[c.id]?.active || localVideoUrls[c.id]) return true;
+    if (isCamWebcamActive(c.id)) return webcamActive;
+    const worker = metrics?.cameraTelemetry[c.id];
+    return telemetryFreshness === 'live' && worker && !worker.lastError && worker.processedFrames > 0;
+  }).length;
   const gridColsClass = cams.length >= 5 ? 'grid-cols-1 md:grid-cols-2 xl:grid-cols-3' : 'grid-cols-1 md:grid-cols-2';
 
   return (
@@ -936,7 +951,7 @@ export const CamViewport: React.FC<CamViewportProps> = ({ alertsCollapsed = fals
                 title="Monitor all active cameras simultaneously"
               >
                 <i className="ti ti-layout-grid text-sm" />
-                <span>All Live ({cams.length})</span>
+                <span>All feeds ({cams.length})</span>
               </button>
               <button
                 type="button"
@@ -989,6 +1004,11 @@ export const CamViewport: React.FC<CamViewportProps> = ({ alertsCollapsed = fals
 
         {/* Right: Mode-Aware Status & Clean Action Tools */}
         <div className="flex items-center flex-wrap gap-1.5 shrink-0">
+          {webcamActive && (
+            <button onClick={stopWebcam} className="h-8 px-2.5 rounded-[8px] border border-primary-border text-xs font-semibold whitespace-nowrap">
+              Stop camera
+            </button>
+          )}
           {isGridView ? (
             <>
               {/* Aggregate Multi-Cam Health Badge */}
@@ -1030,8 +1050,8 @@ export const CamViewport: React.FC<CamViewportProps> = ({ alertsCollapsed = fals
                     ? localVideoUrl
                       ? 'File Feed'
                       : isCurrentCamWebcam
-                      ? (isHardwareWebcam ? 'Webcam AI' : 'Tactical Sentry (Live)')
-                      : 'Live Stream'
+                      ? (isHardwareWebcam ? 'Webcam' : webcamActive ? 'Simulation' : 'Disconnected')
+                      : cam.sourceType === 'fixture' ? 'Fixture / demo' : 'Network stream'
                     : 'Offline'}
                 </span>
               </span>
@@ -1174,7 +1194,7 @@ export const CamViewport: React.FC<CamViewportProps> = ({ alertsCollapsed = fals
                     isTileWebcam={isTileWebcam}
                     camStream={tileStream}
                     camVideoUrl={tileVideoUrl}
-                    streamUrl={streamUrls[tileCam.id] || api.getStreamUrl(tileCam.id)}
+                    streamUrl={streamUrls[tileCam.id] || ''}
                     hasCamStream={tileHasStream}
                     isHardwareWebcam={isHardwareWebcam}
                     webcamError={webcamError}
@@ -1206,7 +1226,7 @@ export const CamViewport: React.FC<CamViewportProps> = ({ alertsCollapsed = fals
             isTileWebcam={isCurrentCamWebcam}
             camStream={activeCamStream}
             camVideoUrl={localVideoUrl}
-            streamUrl={streamUrls[cam.id] || api.getStreamUrl(cam.id)}
+            streamUrl={streamUrls[cam.id] || ''}
             hasCamStream={hasActiveCamStream}
             isHardwareWebcam={isHardwareWebcam}
             webcamError={webcamError}
@@ -1233,7 +1253,7 @@ export const CamViewport: React.FC<CamViewportProps> = ({ alertsCollapsed = fals
             {isGridView && (
               <span className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-semibold">
                 <i className="ti ti-layout-grid text-sm" />
-                <span>{cams.filter(c => c.online).length}/{cams.length} active</span>
+                <span>{onlineCamsCount}/{cams.length} active</span>
               </span>
             )}
             <span className="flex items-center gap-1.5">

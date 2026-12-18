@@ -157,9 +157,9 @@ class AlertCreate(CamelModel):
     location: Optional[str] = None
     site_id: Optional[str] = "site-alpha"
     detail: str
-    confidence: Optional[int] = None
+    confidence: Optional[int] = Field(default=None, ge=0, le=100)
     track_id: Optional[str] = None
-    snapshot: Optional[str] = None
+    snapshot: Optional[str] = Field(default=None, max_length=5_600_000)
     sev: Optional[str] = None
     provenance: Optional[str] = "detector"
     model_version: Optional[str] = "8.2.0"
@@ -219,7 +219,7 @@ class AlertEscalationOut(CamelModel):
 
 
 class AlertBulkDispositionRequest(CamelModel):
-    alert_ids: List[str]
+    alert_ids: List[str] = Field(max_length=500)
     new_state: str
     reason_code: Optional[str] = "bulk_operator_action"
     notes: Optional[str] = None
@@ -227,7 +227,7 @@ class AlertBulkDispositionRequest(CamelModel):
 
 class AlertBulkDispositionOut(CamelModel):
     updated_count: int
-    alert_ids: List[str]
+    alert_ids: List[str] = Field(max_length=500)
     new_state: str
 
 

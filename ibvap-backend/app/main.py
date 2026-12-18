@@ -1,4 +1,5 @@
 import io
+import html
 import csv
 import json
 import re
@@ -12,12 +13,16 @@ import base64
 import logging
 import secrets
 import threading
+from functools import wraps
+import time
 import urllib.request
 import urllib.error
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple
 
+# OpenCV reads this at import time, before allocating decoded pixel buffers.
+os.environ.setdefault("OPENCV_IO_MAX_IMAGE_PIXELS", "16777216")
 import cv2
 try:
     cv2.setNumThreads(1)
@@ -26,10 +31,13 @@ except Exception:
 import numpy as np
 from fastapi import FastAPI, Depends, HTTPException, WebSocket, WebSocketDisconnect, Query, Response, status, UploadFile, File, Form, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.responses import StreamingResponse, HTMLResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, or_
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
+from sqlalchemy.exc import IntegrityError
 
 from .database import Base, engine, get_db, ensure_schema_compatibility, SessionLocal
 from . import models, schemas, security, ledger, seed, video_stream, rule_engine, model_registry, backup_service, terrain_service, recommendation_service, feature_flags, weapon_verifier, watchlist_matcher
@@ -40,15 +48,18 @@ logger = logging.getLogger("ibvap.main")
 # Security assertion for production deployments (FR-6.1)
 security.validate_production_config()
 
-# Ensure tables are created
-Base.metadata.create_all(bind=engine)
-ensure_schema_compatibility()
-
 app = FastAPI(
     title="IBVAP Backend - Controlled Field Pilot Platform",
     version="5.0.0",
     description="Integrated Border Surveillance, Virtual Fence Analytics, Multi-Site Tenancy & Field Pilot Platform (PRD v5)"
 )
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    # Pydantic includes the rejected input by default, including credentials or large images.
+    details = [{k: item[k] for k in ("loc", "msg", "type")} for item in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": details})
+
 
 # CORS configuration (FR-6.2). Production must explicitly configure origins;
 # a wildcard is only retained for an intentionally local development setup.
@@ -64,11 +75,18 @@ if security.ENV == "production" and (
     raise RuntimeError(
         "CRITICAL SECURITY ERROR: IBVAP_CORS_ORIGINS must contain explicit origins in production."
     )
+if security.ENV == "production" and not os.getenv("DATABASE_URL", "").strip():
+    raise RuntimeError("DATABASE_URL is required in production. Refusing implicit local storage.")
+
+# Check deployment configuration before touching the database.
+Base.metadata.create_all(bind=engine)
+ensure_schema_compatibility()
+
 ALLOWED_ORIGINS = _parsed_origins
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
-    allow_credentials=True,
+    allow_credentials="*" not in ALLOWED_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -118,17 +136,8 @@ def _watchlist_content_type(upload: UploadFile) -> str:
     return ""
 
 
-_yolo_watchlist_detector = None
-
-
 def get_watchlist_yolo_detector():
-    global _yolo_watchlist_detector
-    if _yolo_watchlist_detector is None:
-        try:
-            _yolo_watchlist_detector = video_stream.get_detector_instance()
-        except Exception:
-            pass
-    return _yolo_watchlist_detector
+    return video_stream.get_detector_instance()
 
 
 def detect_reference_faces(image: np.ndarray) -> List[List[int]]:
@@ -161,14 +170,13 @@ def detect_reference_faces(image: np.ndarray) -> List[List[int]]:
                 pass
 
     # Check 4 orientations in case mobile photo has EXIF rotation
-    rotations = [
-        (0, image),
-        (90, cv2.rotate(image, cv2.ROTATE_90_CLOCKWISE)),
-        (180, cv2.rotate(image, cv2.ROTATE_180)),
-        (270, cv2.rotate(image, cv2.ROTATE_90_COUNTERCLOCKWISE)),
-    ]
+    def rotations():
+        yield 0, image
+        yield 90, cv2.rotate(image, cv2.ROTATE_90_CLOCKWISE)
+        yield 180, cv2.rotate(image, cv2.ROTATE_180)
+        yield 270, cv2.rotate(image, cv2.ROTATE_90_COUNTERCLOCKWISE)
 
-    for angle, rot_img in rotations:
+    for angle, rot_img in rotations():
         rh, rw = rot_img.shape[:2]
         scale_ratio = 1.0
         if max(rh, rw) > 800:
@@ -230,8 +238,9 @@ def detect_reference_faces(image: np.ndarray) -> List[List[int]]:
         try:
             yolo = get_watchlist_yolo_detector()
             if yolo and yolo.is_loaded:
-                for angle, rot_img in rotations:
-                    detections = yolo.detect(rot_img)
+                for angle, rot_img in rotations():
+                    with video_stream._detector_lock:
+                        detections = yolo.detect(rot_img)
                     for det in detections:
                         if det.get("class_name") in ("person", "face"):
                             box_px = det.get("box_px")
@@ -258,10 +267,10 @@ def _reference_fingerprint(image: np.ndarray) -> str:
     return hashlib.sha256(normalized.tobytes()).hexdigest()
 
 
-def watchlist_entry_to_out(entry: models.WatchlistEntry) -> schemas.WatchlistEntryOut:
+def watchlist_entry_to_out(entry: models.WatchlistEntry, include_photos: bool = True) -> schemas.WatchlistEntryOut:
     status_value = "active" if entry.active else "deactivated"
     photo_data_url = None
-    if getattr(entry, "reference_bytes_enc", None):
+    if include_photos and getattr(entry, "reference_bytes_enc", None):
         try:
             decrypted_b64 = security.decrypt_field(entry.reference_bytes_enc)
             if decrypted_b64:
@@ -320,6 +329,9 @@ def root(request: Request):
     browser requests receive the BorderGuard AI web app; otherwise serves the API
     gateway page or JSON metadata for API clients.
     """
+    dashboard = "/dashboard" if _HAS_SERVABLE_FRONTEND else (
+        ALLOWED_ORIGINS[0] + "/dashboard" if security.ENV == "production" else "http://localhost:3000/dashboard"
+    )
     accept = request.headers.get("accept", "")
     if "text/html" in accept:
         if _HAS_SERVABLE_FRONTEND:
@@ -505,7 +517,7 @@ def root(request: Request):
                 <div class="card-action">Open /docs &rarr;</div>
             </a>
 
-            <a href="http://localhost:3000" class="card">
+            <a href="__DASHBOARD__" class="card">
                 <div>
                     <div class="card-header">
                         <span class="card-icon">&#128737;</span>
@@ -521,22 +533,69 @@ def root(request: Request):
 
         <div class="meta-box">
             <div class="meta-item">Service: <strong>FastAPI Engine</strong></div>
-            <div class="meta-item">Port: <strong>8000</strong></div>
+            <div class="meta-item">Port: <strong>__PORT__</strong></div>
             <div class="meta-item">Health: <a href="/health" style="color: #10b981; text-decoration: none;">/health</a></div>
             <div class="meta-item">Readiness: <a href="/ready" style="color: #3b82f6; text-decoration: none;">/ready</a></div>
         </div>
     </div>
 </body>
 </html>"""
-        return HTMLResponse(content=html_content)
+        return HTMLResponse(content=html_content.replace("__DASHBOARD__", html.escape(dashboard))
+                            .replace("__PORT__", html.escape(os.getenv("PORT", "8000"))))
 
     return {
         "status": "online",
         "service": "IBVAP Backend API",
         "version": "5.0.0",
         "docs_url": "/docs",
-        "frontend_dashboard": "http://localhost:3000"
+        "frontend_dashboard": dashboard
     }
+
+
+ON_DEMAND = os.getenv("IBVAP_STREAM_ON_DEMAND", "false").lower() == "true"
+_background_tasks = set()
+_frame_slots = threading.BoundedSemaphore(1 if video_stream.LOW_MEMORY else 2)
+
+
+def _limit_image_work(fn):
+    """Reject concurrent native image allocations before reading uploads into RAM."""
+    @wraps(fn)
+    async def bounded(*args, **kwargs):
+        if not _frame_slots.acquire(blocking=False):
+            raise HTTPException(429, "Image processor busy. Retry shortly.", headers={"Retry-After": "1"})
+        try:
+            return await fn(*args, **kwargs)
+        except cv2.error as exc:
+            raise HTTPException(422, "Image could not be processed within decoder limits") from exc
+        finally:
+            _frame_slots.release()
+    return bounded
+
+
+def _camera_sites():
+    with SessionLocal() as db:
+        return {cid: sid or "site-alpha" for cid, sid in db.query(models.Camera.id, models.Camera.site_id)}
+
+
+def _fixtures_enabled():
+    return security.ENV != "production" or os.getenv("IBVAP_FIXTURE_MODE") == "true"
+
+
+def _start_source(cam):
+    if not cam.online or not video_stream.is_camera_active(cam.id):
+        raise HTTPException(409, "Camera is offline")
+    source = (cam.rtsp_url or "").strip()
+    if not source and _fixtures_enabled() and (
+        cam.id == "cam-2" or (cam.id == "cam-1" and os.getenv("IBVAP_ALL_CAM_FIXTURES") == "true")
+    ):
+        fixture = Path(__file__).resolve().parent.parent / "fixtures" / "test_crossing.mp4"
+        if fixture.is_file():
+            source = str(fixture)
+    if source:
+        worker = video_stream.get_or_create_worker(cam.id, source)
+        worker.night_mode = bool(cam.night)
+    elif security.ENV == "production" and os.getenv("IBVAP_ENABLE_SIMULATION") != "true":
+        raise HTTPException(409, "No server stream configured. Connect a browser camera or configure a source.")
 
 
 @app.on_event("startup")
@@ -556,10 +615,10 @@ async def on_startup():
     # Auto-initialize workers for any RTSP cameras registered in DB
     active_worker_cams = set()
     online_db_cam_ids = set()
-    fixture_path = os.path.join(os.path.dirname(__file__), "..", "fixtures", "test_crossing.mp4")
+    fixture_path = str(Path(__file__).resolve().parent.parent / "fixtures" / "test_crossing.mp4")
     is_dev_mode = os.getenv("IBVAP_ENV", "development").lower() != "production"
     try:
-        startup_db = next(get_db())
+        startup_db = SessionLocal()
         try:
             all_cams = startup_db.query(models.Camera).all()
             for cam_row in all_cams:
@@ -570,41 +629,39 @@ async def on_startup():
                     continue
                 if is_dev_mode and url == "rtsp://192.168.1.120:554/stream1" and os.path.exists(fixture_path):
                     continue
-                if cam_row.online:
+                if cam_row.online and not ON_DEMAND:
                     video_stream.get_or_create_worker(cam_row.id, url)
                     active_worker_cams.add(cam_row.id)
         finally:
             startup_db.close()
-    except Exception as init_err:
-        logger.warning(f"Failed to auto-start RTSP camera workers on startup: {init_err}")
+    except Exception:
+        logger.exception("Failed to auto-start camera workers")
 
     # Start deterministic capture worker only for active DB cameras in non-production environments
-    if is_dev_mode and os.path.exists(fixture_path):
+    if not ON_DEMAND and _fixtures_enabled() and os.path.exists(fixture_path):
         all_fixtures_mode = os.getenv("IBVAP_ALL_CAM_FIXTURES", "false").lower() == "true"
         demo_fixture_cams = ("cam-1", "cam-2") if all_fixtures_mode else ("cam-2",)
         for demo_cam_id in demo_fixture_cams:
-            if demo_cam_id not in active_worker_cams and (all_fixtures_mode or demo_cam_id in online_db_cam_ids):
+            if demo_cam_id not in active_worker_cams and demo_cam_id in online_db_cam_ids:
                 video_stream.get_or_create_worker(demo_cam_id, fixture_path)
 
     # Synthetic periodic events are opt-in. Detector-backed camera workers
     # remain available regardless of this simulation setting.
     if os.getenv("IBVAP_ENABLE_SIMULATION", "false").lower() == "true":
-        asyncio.create_task(rule_engine.trigger_periodic_rule_events())
+        _background_tasks.add(asyncio.create_task(rule_engine.trigger_periodic_rule_events()))
 
     # Start periodic real-time telemetry + detection broadcast over WebSocket
     async def periodic_telemetry_broadcast():
         while True:
             await asyncio.sleep(0.5 if manager.active and video_stream.workers else 2.0)
+            if ON_DEMAND and video_stream.workers:
+                await asyncio.to_thread(video_stream.reap_idle_workers)
             if manager.active and video_stream.workers:
-                camera_sites: Dict[str, str] = {}
-                tele_db = SessionLocal()
                 try:
-                    for cid, sid in tele_db.query(models.Camera.id, models.Camera.site_id).all():
-                        camera_sites[cid] = sid or "site-alpha"
+                    camera_sites = await asyncio.to_thread(_camera_sites)
                 except Exception:
-                    pass
-                finally:
-                    tele_db.close()
+                    logger.exception("Unable to scope camera telemetry")
+                    continue
 
                 with video_stream._workers_lock:
                     worker_items = list(video_stream.workers.items())
@@ -631,17 +688,22 @@ async def on_startup():
                 }
                 await manager.broadcast_telemetry(payload, camera_sites=camera_sites)
 
-    asyncio.create_task(periodic_telemetry_broadcast())
+    _background_tasks.add(asyncio.create_task(periodic_telemetry_broadcast()))
 
 
 @app.on_event("shutdown")
 async def on_shutdown():
     """Cleanly stop all video capture and inference workers on shutdown / Ctrl+C."""
-    for cam_id in list(video_stream.workers.keys()):
-        try:
-            video_stream.stop_worker(cam_id)
-        except Exception:
-            pass
+    for task in _background_tasks:
+        task.cancel()
+    await asyncio.gather(*_background_tasks, return_exceptions=True)
+    _background_tasks.clear()
+    rule_engine.set_main_event_loop(None)
+    for cam_id in list(video_stream.workers):
+        await asyncio.to_thread(video_stream.stop_worker, cam_id)
+    video_stream.generators.clear()
+    video_stream._standalone_trackers.clear()
+    engine.dispose()
 
 
 def write_audit(db: Session, username: str, action: str, site_id: str = "site-alpha", detail: str = None):
@@ -649,7 +711,7 @@ def write_audit(db: Session, username: str, action: str, site_id: str = "site-al
     db.commit()
 
 
-def alert_to_out(a: models.Alert) -> schemas.AlertOut:
+def alert_to_out(a: models.Alert, include_snapshots: bool = True) -> schemas.AlertOut:
     return schemas.AlertOut(
         id=a.id,
         site_id=a.site_id or "site-alpha",
@@ -658,8 +720,8 @@ def alert_to_out(a: models.Alert) -> schemas.AlertOut:
         cam_id=a.cam_id or "archived-camera",
         cam_name=a.cam_name,
         location=a.location,
-        confidence=a.confidence or 85,
-        track_id=a.track_id or "#100",
+        confidence=a.confidence if a.confidence is not None else 0,
+        track_id=a.track_id or "",
         detail=(security.decrypt_field(a.detail_enc, "[ENCRYPTED DATA - UNABLE TO DECRYPT]") or "") if a.detail_enc else "",
         reviewed=a.reviewed,
         state=a.state or "open",
@@ -686,7 +748,7 @@ def alert_to_out(a: models.Alert) -> schemas.AlertOut:
         secondary_class=getattr(a, "secondary_class", None),
         secondary_confidence=getattr(a, "secondary_confidence", None),
         ts=a.ts,
-        snapshot=security.decrypt_field(a.snapshot_enc) if a.snapshot_enc else None,
+        snapshot=security.decrypt_field(a.snapshot_enc) if include_snapshots and a.snapshot_enc else None,
     )
 
 
@@ -705,14 +767,15 @@ def camera_to_out(c: models.Camera) -> schemas.CameraOut:
         site_id=c.site_id or "site-alpha",
         name=c.name,
         location=c.location,
-        online=c.online,
+        online=c.online and bool(c.id == "cam-1" or (c.rtsp_url or "").strip()
+                                 or _fixtures_enabled() or os.getenv("IBVAP_ENABLE_SIMULATION") == "true"),
         priority=c.priority,
         fps=c.fps,
         night=c.night,
         scene=c.scene,
         geo=c.geo,
         anchor=anchor,
-        rtsp_url=c.rtsp_url,
+        rtsp_url=video_stream._mask_uri(c.rtsp_url or ""),
         source_type=getattr(c, "source_type", "webcam" if c.id == "cam-1" else ("fixture" if not (c.rtsp_url or "").strip() else "rtsp")),
         supports_webcam=getattr(c, "supports_webcam", (c.id == "cam-1")),
         active_model_version=c.active_model_version,
@@ -756,20 +819,17 @@ def ready(response: Response, db: Session = Depends(get_db)):
     """
     online_cameras = 0
     try:
-        db.query(models.Camera).count()
         online_cameras = db.query(models.Camera).filter(models.Camera.online == True).count()
         db_ready = True
     except Exception:
+        logger.warning("Readiness database check failed", exc_info=True)
         db_ready = False
 
-    detector = video_stream.get_detector_instance()
-    model_ready = bool(
-        model_registry.registry.is_loaded
-        and (
-            detector.is_loaded
-            or (not detector.model_path and os.getenv("IBVAP_FIXTURE_MODE", "true").lower() == "true")
-        )
-    )
+    detector = video_stream._standalone_detector
+    registry = model_registry.registry
+    model_ready = bool(registry.is_loaded and registry.model_path and
+                       os.path.isfile(registry.model_path) and
+                       (detector is None or detector.is_loaded))
     active_streams = list(video_stream.generators.keys()) + list(video_stream.workers.keys())
     is_ready = db_ready and model_ready and (len(active_streams) > 0 or online_cameras > 0)
 
@@ -779,7 +839,7 @@ def ready(response: Response, db: Session = Depends(get_db)):
     return schemas.ReadinessStatus(
         ready=is_ready,
         database=db_ready,
-        model_loaded=model_ready,
+        model_loaded=bool(model_ready and detector and detector.is_loaded),
         camera_workers=len(video_stream.workers),
         active_streams=active_streams,
         governance_restricted_mode=False,
@@ -805,7 +865,7 @@ def get_metrics(
 
     queue_telemetry = {}
     for cid, worker in list(video_stream.workers.items()):
-        worker_site = cam_site_map.get(cid, "site-alpha")
+        worker_site = cam_site_map.get(cid)
         if "*" not in allowed_sites and worker_site not in allowed_sites:
             continue
         if site_id and worker_site != site_id:
@@ -813,9 +873,12 @@ def get_metrics(
         queue_telemetry[cid] = {
             "fps": worker.fps,
             "processed_frames": worker.processed_frames,
+            "viewers": worker.viewers,
             "inference_latency_ms": worker.inference_latency_ms,
             "queue": worker.queue.get_stats(),
-            "last_error": worker.last_error
+            "last_error": worker.last_error,
+            "detector_error": worker.last_detector_error,
+            "detections": worker.get_serialized_detections(),
         }
 
     alerts_query = db.query(models.Alert)
@@ -835,6 +898,7 @@ def get_metrics(
             "delivered_count": len(rule_engine.c2_delivery_log),
             "dead_letter_count": len(rule_engine.c2_retry_queue),
         },
+        "memory_bytes": video_stream.memory_snapshot(),
         "worker_telemetry": queue_telemetry
     }
 
@@ -893,9 +957,8 @@ def _signup_with_supabase(email: str, password: str, username: str) -> None:
     try:
         with urllib.request.urlopen(req, timeout=6):
             pass
-    except Exception:
-        # Best-effort sync; PostgreSQL account creation remains authoritative.
-        pass
+    except (urllib.error.URLError, TimeoutError):
+        logger.warning("Optional account sync unavailable. Local registration succeeded.")
 
 
 def _derive_unique_username(db: Session, candidate: str) -> str:
@@ -963,6 +1026,8 @@ def login(body: schemas.LoginRequest, db: Session = Depends(get_db)):
 
     supabase_user = _authenticate_with_supabase(identifier, body.password)
     if supabase_user:
+        if not user and not _registration_enabled() and (supabase_user.get("app_metadata") or {}).get("role") not in ("admin", "supervisor", "operator"):
+            raise HTTPException(403, "Account provisioning requires administrator approval.")
         email_val = (supabase_user.get("email") or identifier).strip().lower()
         meta = supabase_user.get("user_metadata") or {}
         app_meta = supabase_user.get("app_metadata") or {}
@@ -1003,8 +1068,15 @@ def login(body: schemas.LoginRequest, db: Session = Depends(get_db)):
     raise HTTPException(status_code=401, detail="Invalid credentials")
 
 
+def _registration_enabled():
+    default = "false" if security.ENV == "production" else "true"
+    return os.getenv("IBVAP_ALLOW_REGISTRATION", default).lower() == "true"
+
+
 @app.post("/auth/register", response_model=schemas.TokenResponse)
 def register(body: schemas.RegisterRequest, db: Session = Depends(get_db)):
+    if not _registration_enabled():
+        raise HTTPException(403, "Self-registration is disabled. Request an account from the administrator.")
     username = (body.username or "").strip()
     if len(username) < 3 or len(username) > 64 or not re.fullmatch(r"[A-Za-z0-9._-]+", username):
         raise HTTPException(
@@ -1034,7 +1106,11 @@ def register(body: schemas.RegisterRequest, db: Session = Depends(get_db)):
         role="operator",
     )
     db.add(user)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "Username or email already exists.") from exc
 
     sites = db.query(models.Site).all()
     for site in sites:
@@ -1048,7 +1124,7 @@ def register(body: schemas.RegisterRequest, db: Session = Depends(get_db)):
     db.add(models.AuditLog(username=user.username, site_id="site-alpha", action="register"))
     db.commit()
 
-    if email:
+    if email and all(_supabase_auth_config()):
         threading.Thread(
             target=_signup_with_supabase,
             args=(email, body.password, username),
@@ -1308,6 +1384,7 @@ def _watchlist_site_guard(site_id: str, user_payload: Dict[str, Any]) -> None:
     response_model=schemas.WatchlistEntryOut,
     status_code=status.HTTP_201_CREATED,
 )
+@_limit_image_work
 async def add_watchlist_reference(
     site_id: str,
     file: Optional[UploadFile] = File(default=None),
@@ -1330,7 +1407,7 @@ async def add_watchlist_reference(
         photo = None
 
     if not isinstance(user_payload, dict):
-        user_payload = {"sub": "operator", "role": "operator", "site_ids": ["*"]}
+        raise HTTPException(401, "Authentication required")
 
     _watchlist_site_guard(site_id, user_payload)
     _ensure_feature_enabled(db, site_id, "watchlist_references")
@@ -1368,7 +1445,7 @@ async def add_watchlist_reference(
             detail=f"Reference image dimensions must not exceed {WATCHLIST_MAX_IMAGE_DIMENSION}px",
         )
 
-    faces = detect_reference_faces(image)
+    faces = await asyncio.to_thread(detect_reference_faces, image)
     if not faces:
         raise HTTPException(
             status_code=422,
@@ -1410,9 +1487,9 @@ async def add_watchlist_reference(
     db.commit()
     db.refresh(entry)
     try:
-        watchlist_matcher.warm_entry(entry)
+        await asyncio.to_thread(watchlist_matcher.warm_entry, entry)
     except Exception:
-        pass
+        logger.warning("Reference cache warmup failed", exc_info=True)
     write_audit(
         db,
         user_payload.get("sub", "operator"),
@@ -1429,6 +1506,7 @@ def list_watchlist_references(
     include_inactive: bool = Query(default=False, alias="includeInactive"),
     db: Session = Depends(get_db),
     user_payload: Dict[str, Any] = Depends(security.require_role("operator")),
+    include_photos: bool = True,
 ):
     """List metadata for references belonging only to the authorized site."""
     _watchlist_site_guard(site_id, user_payload)
@@ -1436,8 +1514,10 @@ def list_watchlist_references(
     query = db.query(models.WatchlistEntry).filter(models.WatchlistEntry.site_id == site_id)
     if not include_inactive:
         query = query.filter(models.WatchlistEntry.active == True)
+    if not include_photos:
+        query = query.options(defer(models.WatchlistEntry.reference_bytes_enc))
     entries = query.order_by(models.WatchlistEntry.created_at.desc()).all()
-    return [watchlist_entry_to_out(entry) for entry in entries]
+    return [watchlist_entry_to_out(entry, include_photos) for entry in entries]
 
 
 @app.get("/api/sites/{site_id}/watchlist/status")
@@ -1458,6 +1538,7 @@ def get_watchlist_matcher_status(
 
 
 @app.post("/api/sites/{site_id}/watchlist/match")
+@_limit_image_work
 async def match_watchlist_frame(
     site_id: str,
     file: UploadFile = File(...),
@@ -1486,7 +1567,7 @@ async def match_watchlist_frame(
         )
         .all()
     )
-    return watchlist_matcher.match_frame(frame, entries)
+    return await asyncio.to_thread(watchlist_matcher.match_frame, frame, entries)
 
 
 def _find_watchlist_entry(
@@ -1617,8 +1698,10 @@ def create_camera(
     user_payload: Dict[str, Any] = Depends(security.require_role("operator", allow_guest_operator=True))
 ):
     """Register and activate a new surveillance camera / RTSP stream node."""
-    if body.site_id:
-        security.validate_site_access(user_payload, body.site_id)
+    site_id = body.site_id or "site-alpha"
+    security.validate_site_access(user_payload, site_id)
+    if not db.get(models.Site, site_id):
+        raise HTTPException(404, "Site not found")
 
     try:
         validated_rtsp_url = video_stream.validate_stream_source_url(body.rtsp_url)
@@ -1660,8 +1743,7 @@ def create_camera(
         )
         db.add(cam)
 
-    db.commit()
-    db.refresh(cam)
+    db.flush()
 
     # Ensure camera has a virtual perimeter fence rule in DB
     existing_rule = db.query(models.FenceRule).filter(models.FenceRule.camera_id == cam.id).first()
@@ -1681,13 +1763,14 @@ def create_camera(
             version="1.0"
         )
         db.add(fence_rule)
-        db.commit()
+    db.commit()
+    db.refresh(cam)
 
-    video_stream.mark_camera_active(cam.id)
-
-    # If RTSP URL is provided and camera is online, start capture worker immediately
-    if cam.online and cam.rtsp_url and cam.rtsp_url.strip():
-        video_stream.get_or_create_worker(cam.id, cam.rtsp_url.strip())
+    video_stream.cleanup_camera_state(cam.id)
+    if cam.online:
+        video_stream.mark_camera_active(cam.id)
+        if not ON_DEMAND and cam.rtsp_url:
+            _start_source(cam)
 
     write_audit(
         db,
@@ -1721,7 +1804,7 @@ def delete_camera(
     site_id = cam.site_id
     cam_name = cam.name
     # Preserve historical alerts/evidence while clearing non-cascading child FKs for Postgres safety
-    db.query(models.Alert).filter(models.Alert.cam_id == cam_id).update({models.Alert.cam_id: None}, synchronize_session=False)
+    db.query(models.Alert).filter(models.Alert.cam_id == cam_id).update({models.Alert.archived_cam_id: cam_id, models.Alert.cam_id: None}, synchronize_session=False)
     db.query(models.EvidenceAsset).filter(models.EvidenceAsset.camera_id == cam_id).update({models.EvidenceAsset.camera_id: None}, synchronize_session=False)
     db.query(models.CameraCredentialReference).filter(models.CameraCredentialReference.camera_id == cam_id).delete(synchronize_session=False)
     db.query(models.RuleSetVersion).filter(models.RuleSetVersion.camera_id == cam_id).delete(synchronize_session=False)
@@ -1769,11 +1852,12 @@ def camera_stream(
         security.validate_site_access(payload, cam.site_id)
 
     # If camera has an RTSP URL, ensure live capture worker is active
-    if cam.rtsp_url and cam.rtsp_url.strip():
-        video_stream.get_or_create_worker(cam.id, cam.rtsp_url.strip())
+    _start_source(cam)
 
+    # Release the authorization transaction before a long-lived response.
+    db.close()
     return StreamingResponse(
-        video_stream.stream_mjpeg(cam_id),
+        video_stream.stream_mjpeg(cam_id, expires_at=payload.get("exp")),
         media_type="multipart/x-mixed-replace; boundary=frame",
         headers={
             "Cache-Control": "no-cache, no-store, must-revalidate",
@@ -1799,8 +1883,7 @@ def get_camera_single_frame(
     if cam.site_id:
         security.validate_site_access(payload, cam.site_id)
 
-    if cam.rtsp_url and cam.rtsp_url.strip():
-        video_stream.get_or_create_worker(cam.id, cam.rtsp_url.strip())
+    _start_source(cam)
 
     frame_bytes = video_stream.get_camera_frame(cam_id)
     if not frame_bytes:
@@ -1812,7 +1895,7 @@ def get_camera_single_frame(
         headers={
             "X-Camera-ID": cam_id,
             "X-Frame-Timestamp": str(datetime.utcnow().timestamp()),
-            "X-Detector-Status": "active",
+            "X-Detector-Status": "active" if video_stream.get_camera_detections(cam_id)["detectorAvailable"] else "idle",
             "Cache-Control": "no-cache, no-store, must-revalidate"
         }
     )
@@ -1846,6 +1929,7 @@ def step_camera_frame(
         raise HTTPException(status_code=404, detail=f"Camera {cam_id} not found")
     if cam.site_id:
         security.validate_site_access(user_payload, cam.site_id)
+    _start_source(cam)
     frame_bytes, detections, frame_idx = video_stream.step_single_frame(cam_id)
     return schemas.FrameStepOut(
         cam_id=cam_id,
@@ -1862,6 +1946,7 @@ def process_camera_frame(
     cam_id: str,
     file: Optional[UploadFile] = File(default=None),
     low_light: Optional[bool] = Query(default=None),
+    analysis_only: bool = False,
     db: Session = Depends(get_db),
     user_payload: Dict[str, Any] = Depends(security.require_role("operator", allow_guest_operator=True))
 ):
@@ -1876,18 +1961,31 @@ def process_camera_frame(
 
     security.validate_site_access(user_payload, cam.site_id)
 
-    if file:
-        frame_bytes = file.file.read()
-    else:
-        frame_bytes = video_stream.get_camera_frame(cam_id)
-
-    if not frame_bytes:
-        raise HTTPException(status_code=400, detail="No frame bytes provided or available")
-
+    if analysis_only and not file:
+        raise HTTPException(400, "Analysis-only requests require an uploaded frame")
+    if not _frame_slots.acquire(blocking=False):
+        raise HTTPException(429, "Inference busy. Retry shortly.", headers={"Retry-After": "1"})
     try:
-        result = video_stream.process_single_frame(cam_id, frame_bytes, db, cam, low_light=low_light)
-    except Exception as ex:
-        raise HTTPException(status_code=422, detail="Frame processing failed") from ex
+        if file:
+            limit = 4 * 1024 * 1024
+            frame_bytes = file.file.read(limit + 1)
+            if len(frame_bytes) > limit:
+                raise HTTPException(413, "Frame exceeds 4 MiB")
+        else:
+            _start_source(cam)
+            frame_bytes = video_stream.get_camera_frame(cam_id)
+        if not frame_bytes:
+            raise HTTPException(status_code=400, detail="No frame bytes provided or available")
+        try:
+            # A local file or unregistered browser feed borrows site authorization only.
+            result = video_stream.process_single_frame(
+                cam_id, frame_bytes, db, None if analysis_only else cam,
+                low_light=low_light, stateless=analysis_only,
+            )
+        except (ValueError, cv2.error) as ex:
+            raise HTTPException(status_code=422, detail="Invalid or unsupported image frame") from ex
+    finally:
+        _frame_slots.release()
 
     return schemas.SingleFrameAnalysisOut(**result)
 
@@ -1910,6 +2008,12 @@ def toggle_camera(
         cam.fps = 9
     db.commit()
     db.refresh(cam)
+    if cam.online:
+        video_stream.mark_camera_active(cam_id)
+        if not ON_DEMAND and (cam.rtsp_url or _fixtures_enabled()):
+            _start_source(cam)
+    else:
+        video_stream.cleanup_camera_state(cam_id)
     write_audit(db, user_payload.get("sub", "operator"), "toggle_camera", site_id=cam.site_id, detail=f"{cam_id} -> online={cam.online}")
     return camera_to_out(cam)
 
@@ -2011,7 +2115,11 @@ def create_fence_rule(
         version=body.version
     )
     db.add(rule)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "Rule already exists or its camera is no longer available.") from exc
     db.refresh(rule)
     write_audit(db, user_payload.get("sub"), "create_fence_rule", site_id=site_id, detail=f"Created {rule.id} on {rule.camera_id}")
     return fence_rule_to_out(rule)
@@ -2070,10 +2178,11 @@ def list_alerts(
     reviewed: Optional[bool] = None,
     state: Optional[str] = None,
     provenance: Optional[str] = None,
-    limit: int = Query(default=100, le=500),
+    limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
     user_payload: Dict[str, Any] = Depends(security.require_role("operator", allow_guest_operator=True)),
+    include_snapshots: bool = True,
 ):
     if site_id:
         security.validate_site_access(user_payload, site_id)
@@ -2097,8 +2206,10 @@ def list_alerts(
     if provenance:
         q = q.filter(models.Alert.provenance == provenance)
 
+    if not include_snapshots:
+        q = q.options(defer(models.Alert.snapshot_enc))
     alerts = q.order_by(models.Alert.ts.desc()).offset(offset).limit(limit).all()
-    return [alert_to_out(a) for a in alerts]
+    return [alert_to_out(a, include_snapshots) for a in alerts]
 
 
 @app.post("/alerts", response_model=schemas.AlertOut)
@@ -2155,8 +2266,8 @@ async def create_alert(
         cam_id=cam.id,
         cam_name=cam.name,
         location=cam.location,
-        confidence=body.confidence if body.confidence is not None else random.randint(78, 98),
-        track_id=body.track_id or f"#{random.randint(100, 999)}",
+        confidence=body.confidence if body.confidence is not None else 0,
+        track_id=body.track_id or "",
         detail_enc=security.encrypt_field(body.detail),
         reviewed=False,
         state="open",
@@ -2176,6 +2287,7 @@ async def create_alert(
         snapshot_enc=encrypted_snapshot,
     )
     db.add(alert)
+    db.flush()  # Evidence references the alert on PostgreSQL.
 
     if encrypted_snapshot:
         db.add(models.EvidenceAsset(
@@ -2195,7 +2307,7 @@ async def create_alert(
     ledger.append_to_ledger(db, alert)
 
     out = alert_to_out(alert)
-    await manager.broadcast_alert(out.model_dump(by_alias=True))
+    await manager.broadcast_alert(out.model_dump(by_alias=True, exclude={"snapshot"}))
     return out
 
 
@@ -2314,7 +2426,7 @@ async def patch_alert(
     try:
         await manager.broadcast({
             "event": "alert_updated",
-            "data": out.model_dump(by_alias=True)
+            "data": out.model_dump(by_alias=True, exclude={"snapshot"})
         }, site_id=alert.site_id)
     except Exception as exc:
         logger.warning("WS alert_updated broadcast failed: %s", exc)
@@ -2432,8 +2544,9 @@ async def bulk_disposition(
     operator_user = user_payload.get("sub", "operator")
     now = datetime.utcnow()
     updated = []
+    by_site = {}
 
-    for alert_id in body.alert_ids:
+    for alert_id in dict.fromkeys(body.alert_ids):
         alert = db.query(models.Alert).filter(models.Alert.id == alert_id).first()
         if not alert:
             continue
@@ -2462,26 +2575,16 @@ async def bulk_disposition(
         )
         db.add(disp)
         updated.append(alert_id)
+        by_site.setdefault(alert.site_id, []).append(alert_id)
 
     db.commit()
-    write_audit(
-        db,
-        operator_user,
-        "bulk_disposition",
-        site_id="site-alpha",
-        detail=f"Bulk transitioned {len(updated)} alerts to {body.new_state}"
-    )
-
-    try:
+    for site, ids in by_site.items():
+        write_audit(db, operator_user, "bulk_disposition", site_id=site,
+                    detail=f"Bulk transitioned {len(ids)} alerts to {body.new_state}")
         await manager.broadcast({
             "event": "bulk_alerts_updated",
-            "data": {
-                "alertIds": updated,
-                "newState": body.new_state
-            }
-        })
-    except Exception as exc:
-        logger.warning("WS bulk_alerts_updated broadcast failed: %s", exc)
+            "data": {"alertIds": ids, "newState": body.new_state},
+        }, site_id=site)
 
     return schemas.AlertBulkDispositionOut(
         updated_count=len(updated),
@@ -2517,16 +2620,16 @@ def get_quality_feedback_report(
     """FR-5.3: Aggregated false-positive and resolution metrics by site."""
     security.validate_site_access(user_payload, site_id)
 
-    alerts = db.query(models.Alert).filter(models.Alert.site_id == site_id).all()
-    total = len(alerts)
-    resolved = len([a for a in alerts if a.state == "resolved"])
-    false_positives = len([a for a in alerts if a.state == "false_positive"])
+    states = dict(db.query(models.Alert.state, func.count(models.Alert.id))
+                  .filter(models.Alert.site_id == site_id).group_by(models.Alert.state).all())
+    total = sum(states.values())
+    resolved = states.get("resolved", 0)
+    false_positives = states.get("false_positive", 0)
     fp_rate = round(false_positives / total, 3) if total > 0 else 0.0
 
-    dispositions = db.query(models.AlertDisposition).filter(models.AlertDisposition.site_id == site_id).all()
-    reasons: Dict[str, int] = {}
-    for d in dispositions:
-        reasons[d.reason_code] = reasons.get(d.reason_code, 0) + 1
+    reasons = dict(db.query(models.AlertDisposition.reason_code, func.count(models.AlertDisposition.id))
+                   .filter(models.AlertDisposition.site_id == site_id)
+                   .group_by(models.AlertDisposition.reason_code).all())
 
     return schemas.QualityFeedbackReportOut(
         site_id=site_id,
@@ -2555,7 +2658,7 @@ def get_alert_evidence(
 
     security.validate_site_access(user_payload, alert.site_id)
 
-    evidence = db.query(models.EvidenceAsset).filter(models.EvidenceAsset.alert_id == alert_id).first()
+    evidence = db.query(models.EvidenceAsset.content_hash).filter(models.EvidenceAsset.alert_id == alert_id).first()
     snapshot = security.decrypt_field(alert.snapshot_enc) if alert.snapshot_enc else None
     write_audit(db, user_payload.get("sub"), "access_evidence", site_id=alert.site_id, detail=f"Inspected evidence for {alert_id}")
     return schemas.AlertEvidenceOut(
@@ -2671,14 +2774,16 @@ def export_alerts_csv(
     if site_id:
         q = q.filter(models.Alert.site_id == site_id)
 
-    alerts = q.order_by(models.Alert.ts.desc()).all()
+    alerts = q.options(defer(models.Alert.snapshot_enc)).order_by(models.Alert.ts.desc()).yield_per(100)
     output = io.StringIO()
     writer = csv.writer(output)
     writer.writerow([
         "Event ID", "Site ID", "Timestamp (UTC)", "Type", "Severity", "Camera ID", "Camera Name",
         "Location", "Confidence", "Track ID", "State", "Disposition Code", "Provenance", "Reviewed", "Assigned To", "Evidence Hash", "Detail"
     ])
+    count = 0
     for a in alerts:
+        count += 1
         detail = security.decrypt_field(a.detail_enc) if a.detail_enc else ""
         writer.writerow([
             a.id, a.site_id, a.ts.isoformat(), a.type, a.sev, a.cam_id, a.cam_name,
@@ -2687,7 +2792,7 @@ def export_alerts_csv(
         ])
 
     target_site = site_id or (allowed_sites[0] if len(allowed_sites) == 1 and allowed_sites[0] != "*" else None)
-    write_audit(db, user_payload.get("sub"), "export_csv", site_id=target_site, detail=f"Exported {len(alerts)} alerts to CSV")
+    write_audit(db, user_payload.get("sub"), "export_csv", site_id=target_site, detail=f"Exported {count} alerts to CSV")
 
     return Response(
         content=output.getvalue(),
@@ -2828,7 +2933,7 @@ def verify_ledger(
 @app.get("/audit-log", response_model=List[schemas.AuditLogOut])
 def get_audit_log(
     site_id: Optional[str] = Query(default=None),
-    limit: int = Query(default=200, le=500),
+    limit: int = Query(default=200, ge=1, le=500),
     db: Session = Depends(get_db),
     user_payload: Dict[str, Any] = Depends(security.require_role("supervisor"))
 ):
@@ -2878,12 +2983,13 @@ def retry_c2_delivery(
     user_payload: Dict[str, Any] = Depends(security.require_role("admin"))
 ):
     """Manually retry a dead-lettered tactical C2 delivery."""
-    matching = [item for item in rule_engine.c2_retry_queue if item.get("alert_id") == delivery_id or item.get("idempotency_key") == delivery_id]
-    if not matching:
-        raise HTTPException(status_code=404, detail="No matching dead-letter delivery found to retry")
-    
-    item = matching[0]
-    rule_engine.c2_retry_queue.remove(item)
+    with rule_engine._c2_lock:
+        item = next((record for record in rule_engine.c2_retry_queue
+                     if delivery_id in (record.get("alert_id"), record.get("idempotency_key"))), None)
+        if item is None:
+            raise HTTPException(status_code=404, detail="No matching dead-letter delivery found to retry")
+        security.validate_site_access(user_payload, item.get("site_id") or "site-alpha")
+        rule_engine.c2_retry_queue.remove(item)
     
     result = rule_engine.dispatch_to_c2_sync(item.get("alert_id"), item.get("payload", {}), max_retries=1)
     return {"status": "retried", "result": result}
@@ -3667,7 +3773,7 @@ def ai_investigate_alert(
     ts_alert = alert.ts or datetime.utcnow()
     window_start = ts_alert - timedelta(minutes=30)
     window_end = ts_alert + timedelta(minutes=30)
-    correlated = db.query(models.Alert).filter(
+    correlated = db.query(models.Alert).options(defer(models.Alert.snapshot_enc)).filter(
         models.Alert.cam_id == alert.cam_id,
         models.Alert.id != alert_id,
         models.Alert.ts >= window_start,
@@ -3835,7 +3941,7 @@ def ai_surveillance_briefing(
     api_key = cfg.get("api_key")
 
     allowed_sites = user_payload.get("site_ids", ["*"])
-    alerts_query = db.query(models.Alert).filter(models.Alert.ts >= since)
+    alerts_query = db.query(models.Alert).options(defer(models.Alert.snapshot_enc)).filter(models.Alert.ts >= since)
     cams_query = db.query(models.Camera)
     if "*" not in allowed_sites:
         alerts_query = alerts_query.filter(models.Alert.site_id.in_(allowed_sites))
@@ -4082,11 +4188,17 @@ async def ws_alerts(
         await websocket.close(code=1008)
         return
 
-    site_scope = [site_id] if site_id else payload.get("site_ids", ["*"])
+    site_scope = [site_id] if site_id else payload.get("site_ids", [])
+    if not site_scope:
+        await websocket.close(code=1008)
+        return
     await manager.connect(websocket, site_ids=site_scope)
     try:
-        while True:
-            await websocket.receive_text()
+        async with asyncio.timeout(max(0, payload["exp"] - time.time())):
+            while True:
+                await websocket.receive_text()
+    except TimeoutError:
+        await websocket.close(code=1008)
     except WebSocketDisconnect:
         pass
     finally:
@@ -4106,14 +4218,20 @@ if _HAS_SERVABLE_FRONTEND:
     def _serve_frontend_spa():
         return FileResponse(_FRONTEND_INDEX_HTML)
 
+    @app.middleware("http")
+    async def serve_shared_spa_paths(request: Request, call_next):
+        # The same paths are JSON APIs for fetch and SPA entry points for navigations.
+        if (request.method == "GET" and request.url.path in {"/alerts", "/cameras"}
+                and "text/html" in request.headers.get("accept", "")):
+            return _serve_frontend_spa()
+        return await call_next(request)
+
     for _spa_path in (
         "/dashboard",
         "/monitor",
         "/camgrid",
-        "/alerts",
         "/overview",
         "/timeline",
-        "/cameras",
         "/vault",
         "/analytics",
         "/models",

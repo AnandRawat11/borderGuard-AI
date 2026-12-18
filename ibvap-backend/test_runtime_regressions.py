@@ -1,4 +1,4 @@
-﻿"""Regression checks for lazy inference, stream ownership and data isolation."""
+"""Regression checks for lazy inference, stream ownership and data isolation."""
 import asyncio
 import os
 import time

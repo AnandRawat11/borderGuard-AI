@@ -222,7 +222,7 @@ export const AlertFeedView: React.FC = () => {
       if (filterCam && a.camId !== filterCam) return false;
       if (filterState && (a.state || (a.reviewed ? 'resolved' : 'open')) !== filterState) return false;
       if (filterProvenance && (a.provenance || 'detector') !== filterProvenance) return false;
-      if (filterEvidenceOnly && !(a.snapshot || a.evidenceHash || a.reviewed)) return false;
+      if (filterEvidenceOnly && !(a.snapshot || a.evidenceHash)) return false;
       if (searchQuery.trim()) {
         const q = searchQuery.trim().toLowerCase();
         const matchId = a.id.toLowerCase().includes(q);

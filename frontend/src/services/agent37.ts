@@ -2,7 +2,7 @@
  * agent37.ts – client-side API service for Agent37 intelligence integration.
  * All calls include the JWT from localStorage (same auth pattern as the rest of IBVAP).
  */
-import { api } from './api';
+import { api, request } from './api';
 
 function resolveToken(token?: string): string | undefined {
   if (token) return token;
@@ -26,7 +26,7 @@ async function apiCall<T>(
   const effectiveToken = resolveToken(token);
   if (effectiveToken) headers['Authorization'] = `Bearer ${effectiveToken}`;
 
-  const res = await fetch(`${api.getBaseUrl()}${path}`, {
+  const res = await request(`${api.getBaseUrl()}${path}`, {
     method,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,

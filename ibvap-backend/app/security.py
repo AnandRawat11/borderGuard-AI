@@ -1,4 +1,5 @@
 import os
+import time
 import base64
 import json
 import secrets
@@ -123,7 +124,7 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login", auto_error=False)
 MAX_FAILED_ATTEMPTS = 5
 LOCKOUT_MINUTES = 10
 
-ROLE_HIERARCHY = {"viewer": 1, "operator": 1, "supervisor": 2, "admin": 3, "service_account": 1}
+ROLE_HIERARCHY = {"viewer": 1, "operator": 2, "supervisor": 3, "admin": 4, "service_account": 2}
 
 _UNSAFE_PLACEHOLDER_PREFIXES = (
     "dev-only-",
@@ -173,7 +174,7 @@ def resolve_user_site_ids(db: Session, user: models.User) -> List[str]:
     ).all()
 
     if not all_user_memberships:
-        return ["site-alpha", "site-bravo"]  # Default access for legacy users without membership records
+        return [] if ENV == "production" else ["site-alpha", "site-bravo"]
 
     return [m.site_id for m in all_user_memberships if m.status == "active"]
 
@@ -228,7 +229,9 @@ def create_browser_grant(
     resource_id: Optional[str] = None,
 ) -> str:
     """Create a short-lived grant for browser channels that cannot set headers."""
-    expires = datetime.utcnow() + timedelta(seconds=MEDIA_GRANT_TTL_SECONDS)
+    expires = int(time.time()) + MEDIA_GRANT_TTL_SECONDS
+    if user_payload.get("exp") is not None:
+        expires = min(expires, int(user_payload["exp"]))
     grant_payload: Dict[str, Any] = {
         "sub": user_payload.get("sub"),
         "role": user_payload.get("role", "operator"),

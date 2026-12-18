@@ -1,7 +1,5 @@
 import React, { useRef, useEffect, useState } from 'react';
 import { useApp } from '../../context/AppContext';
-import { getSceneSvg } from '../../services/mockScenes';
-import { api } from '../../services/api';
 
 export const FullscreenModal: React.FC = () => {
   const { fullscreenCamId, closeFullscreen, cams, webcamStream, localStreams, localVideoUrls, isCamWebcamActive, streamUrls, liveDetections, cameraDetections } = useApp();
@@ -11,7 +9,7 @@ export const FullscreenModal: React.FC = () => {
   const cam = cams.find(c => c.id === fullscreenCamId);
   const activeFsStream = cam ? (localStreams[cam.id] || webcamStream) : webcamStream;
   const fsVideoUrl = cam ? localVideoUrls[cam.id] : undefined;
-  const fsStreamUrl = cam ? (streamUrls[cam.id] || api.getStreamUrl(cam.id)) : '';
+  const fsStreamUrl = cam ? (streamUrls[cam.id] || '') : '';
 
   useEffect(() => {
     setStreamFailed(false);
@@ -90,7 +88,7 @@ export const FullscreenModal: React.FC = () => {
               />
             ) : (
               <>
-                {!streamFailed && (
+                {fsStreamUrl && !streamFailed && (
                   <img
                     src={fsStreamUrl}
                     alt={cam.name}
@@ -99,12 +97,16 @@ export const FullscreenModal: React.FC = () => {
                     onError={() => setStreamFailed(true)}
                   />
                 )}
-                {streamFailed && (
-                  <div
-                    className="w-full h-full"
-                    dangerouslySetInnerHTML={{ __html: getSceneSvg(cam.scene) }}
-                  />
-                )}
+                {(!fsStreamUrl || streamFailed) && (
+              <div className="absolute inset-0 z-10 flex items-center justify-center bg-black/80 text-sm text-white">
+                {streamFailed ? (
+                  <button className="rounded-lg border px-3 py-2" onClick={e => {
+                    e.stopPropagation();
+                    setStreamFailed(false);
+                  }}>Stream unavailable - Retry</button>
+                ) : 'Waiting for stream authorization'}
+              </div>
+            )}
               </>
             )}
             <div className="cv-vignette absolute inset-0 pointer-events-none" />

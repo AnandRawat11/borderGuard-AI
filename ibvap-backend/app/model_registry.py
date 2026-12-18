@@ -4,6 +4,7 @@ Tracks configured model path, active version, approval gating, persistent promot
 and inference telemetry.
 """
 import os
+import cv2
 import time
 import logging
 from typing import Dict, List, Optional, Any
@@ -83,7 +84,8 @@ class ModelRegistry:
                 self.is_loaded = False
                 logger.warning(f"[MODEL REGISTRY] Failed to verify model weights: {e}")
         else:
-            self.is_loaded = True if os.getenv("IBVAP_FIXTURE_MODE", "true").lower() == "true" else False
+            self.is_loaded = False
+            self.last_error = "Detector weights missing or empty"
             self.load_timestamp = time.time()
 
     def sync_from_db(self, db: Session):
