@@ -65,18 +65,21 @@ def run_seed(db: Session):
         db.flush()
 
         # 2. Remove legacy auto-seeded dummy cameras (cam-1 / cam-2 with empty RTSP URL)
-        # so only real configured cameras appear in Live Monitor & Video Wall.
-        legacy_dummy_cams = (
-            db.query(models.Camera)
-            .filter(models.Camera.id.in_(list(LEGACY_DUMMY_CAM_SIGNATURES.keys())))
-            .all()
-        )
-        dummy_cam_ids = [
-            cam.id
-            for cam in legacy_dummy_cams
-            if cam.name == LEGACY_DUMMY_CAM_SIGNATURES.get(cam.id)
-            and not (cam.rtsp_url or "").strip()
-        ]
+        # and ghost browser-webcam rows without RTSP URLs persisted by older builds.
+        all_db_cams = db.query(models.Camera).all()
+        dummy_cam_ids = []
+        for cam in all_db_cams:
+            has_rtsp = bool((cam.rtsp_url or "").strip())
+            if has_rtsp:
+                continue
+            cname = cam.name or ""
+            is_legacy_seeded = cam.id in LEGACY_DUMMY_CAM_SIGNATURES and (
+                cname == LEGACY_DUMMY_CAM_SIGNATURES.get(cam.id)
+                or cname.startswith(("CAM-01 ·", "CAM-02 ·"))
+            )
+            is_ghost_webcam = any(tok in cname.lower() for tok in ("integrated webcam", "truevision", "laptop camera"))
+            if is_legacy_seeded or is_ghost_webcam:
+                dummy_cam_ids.append(cam.id)
         if dummy_cam_ids:
             from sqlalchemy.exc import IntegrityError
             try:

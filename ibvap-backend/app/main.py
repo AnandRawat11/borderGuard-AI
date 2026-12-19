@@ -1931,6 +1931,8 @@ def step_camera_frame(
         security.validate_site_access(user_payload, cam.site_id)
     _start_source(cam)
     frame_bytes, detections, frame_idx = video_stream.step_single_frame(cam_id)
+    if not frame_bytes and not detections:
+        raise HTTPException(status_code=404, detail=f"No live stream frame available for camera {cam_id}")
     return schemas.FrameStepOut(
         cam_id=cam_id,
         frame_index=frame_idx,

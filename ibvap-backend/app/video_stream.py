@@ -1035,8 +1035,15 @@ def check_motion_energy(
 
 
 
+def _simulation_streams_enabled() -> bool:
+    return (
+        os.getenv("IBVAP_ENV", "development").lower() != "production"
+        and os.getenv("IBVAP_ENABLE_SIMULATION", "false").lower() == "true"
+    )
+
+
 def get_camera_frame(cam_id: str) -> bytes:
-    """Fetch an instantaneous single frame from active worker, RTSP ingest, or tactical generator."""
+    """Fetch an instantaneous single frame from active worker, RTSP ingest, or opt-in simulation."""
     cid_lower = cam_id.lower()
     with _workers_lock:
         if cam_id in _closed_cameras or cid_lower in _closed_cameras:
@@ -1046,12 +1053,6 @@ def get_camera_frame(cam_id: str) -> bytes:
         with w._state_lock:
             w.last_view = time.monotonic()
             return w.last_frame_bytes or b""
-
-    # Avoid a database round trip per simulated frame per viewer.
-    with _workers_lock:
-        gen = generators.get(cid_lower)
-    if gen is not None:
-        return gen.generate_frame()[0]
 
     # 2. Check if camera exists in DB with an rtsp_url
     try:
@@ -1069,9 +1070,13 @@ def get_camera_frame(cam_id: str) -> bytes:
     except Exception as db_err:
         logger.warning(f"DB lookup in get_camera_frame failed: {db_err}")
 
-    # 3. Check generators (only if not an RTSP camera)
+    if not _simulation_streams_enabled():
+        return b""
+
+    # 3. Opt-in simulation scenes only (disabled in normal production/dev operation)
     with _workers_lock:
-        if cid_lower not in generators:
+        gen = generators.get(cid_lower)
+        if gen is None:
             scene = "fence"
             is_night = False
             if "gate" in cid_lower:
@@ -1080,19 +1085,21 @@ def get_camera_frame(cam_id: str) -> bytes:
                 scene = "night"
                 is_night = True
             generators[cid_lower] = CameraStreamGenerator(cid_lower, scene=scene, is_night=is_night)
-        gen = generators[cid_lower]
+            gen = generators[cid_lower]
 
     frame_bytes, _ = gen.generate_frame()
     return frame_bytes
 
 
 def step_single_frame(cam_id: str) -> Tuple[bytes, List[Dict], int]:
-    """Read a worker frame when present. Only simulated scenes can be manually advanced."""
+    """Read a worker frame when present. Synthetic simulation requires explicit opt-in."""
     with _workers_lock:
         worker = workers.get(cam_id) or workers.get(cam_id.lower())
     if worker is not None:
         with worker._state_lock:
             return worker.last_frame_bytes or b"", list(worker.last_detections), worker.processed_frames
+    if not _simulation_streams_enabled():
+        return b"", [], 0
     cid_lower = cam_id.lower()
     with _workers_lock:
         _closed_cameras.discard(cam_id)
@@ -1287,6 +1294,14 @@ async def stream_mjpeg(cam_id: str, expires_at: Optional[float] = None):
                     frame_bytes = worker.last_frame_bytes
             else:
                 frame_bytes = await asyncio.to_thread(get_camera_frame, cam_id)
+                with _workers_lock:
+                    new_worker = workers.get(cam_id) or workers.get(cam_id.lower())
+                    if new_worker is not None:
+                        worker = new_worker
+                        with worker._state_lock:
+                            worker.viewers += 1
+                if worker is None and not frame_bytes and not _simulation_streams_enabled():
+                    break
             if frame_bytes:
                 yield (b'--frame\r\nContent-Type: image/jpeg\r\n\r\n' + frame_bytes + b'\r\n')
             await asyncio.sleep(0.08)

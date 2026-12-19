@@ -6,9 +6,11 @@ Uses in-memory DB for zero external test dependencies.
 """
 
 import io
+import os
 import time
 import json
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timedelta
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -102,7 +104,8 @@ class TestFullPrdV1E2ESuite(unittest.TestCase):
         track = rule_engine.Track("TRK-E2E-101", [10, 45, 10, 20], "person", 0.94)
         track.history = [[10, 45], [10, 55]]  # crosses y=50 line
 
-        frame_bytes = video_stream.get_camera_frame("CAM-01")
+        with patch.dict(os.environ, {"IBVAP_ENV": "development", "IBVAP_ENABLE_SIMULATION": "true"}):
+            frame_bytes = video_stream.get_camera_frame("CAM-01")
         alert = rule_engine.evaluate_track_against_rules_sync(self.db, self.camera, track, frame_bytes)
 
         self.assertIsNotNone(alert)
@@ -131,22 +134,29 @@ class TestFullPrdV1E2ESuite(unittest.TestCase):
         """Verify discrete single-frame capture and single-frame stepping."""
         operator_payload = self.get_token_payload("operator")
 
-        # 1. Fetch instantaneous single frame using an explicit scoped media grant
-        media_grant = security.create_browser_grant(operator_payload, "camera_stream", "CAM-01")
-        response = get_camera_single_frame("CAM-01", token=None, grant=media_grant, db=self.db)
-        self.assertEqual(response.media_type, "image/jpeg")
-        self.assertEqual(response.headers["X-Camera-ID"], "CAM-01")
-        self.assertGreater(len(response.body), 100)
+        # 1. Simulation stream stays disabled by default
+        with patch.dict(os.environ, {"IBVAP_ENV": "production", "IBVAP_ENABLE_SIMULATION": "false"}):
+            video_stream.generators.pop("cam-01", None)
+            self.assertEqual(video_stream.get_camera_frame("CAM-01"), b"")
 
-        # 2. Advance by exactly 1 frame
-        step_out = step_camera_frame("CAM-01", db=self.db, user_payload=operator_payload)
-        self.assertEqual(step_out.cam_id, "CAM-01")
-        self.assertGreaterEqual(step_out.frame_index, 1)
+        # 2. Fetch instantaneous single frame using explicit simulation test opt-in
+        with patch.dict(os.environ, {"IBVAP_ENV": "development", "IBVAP_ENABLE_SIMULATION": "true"}):
+            media_grant = security.create_browser_grant(operator_payload, "camera_stream", "CAM-01")
+            response = get_camera_single_frame("CAM-01", token=None, grant=media_grant, db=self.db)
+            self.assertEqual(response.media_type, "image/jpeg")
+            self.assertEqual(response.headers["X-Camera-ID"], "CAM-01")
+            self.assertGreater(len(response.body), 100)
+
+            # 3. Advance by exactly 1 frame
+            step_out = step_camera_frame("CAM-01", db=self.db, user_payload=operator_payload)
+            self.assertEqual(step_out.cam_id, "CAM-01")
+            self.assertGreaterEqual(step_out.frame_index, 1)
 
     def test_single_camera_frame_ingestion_and_inference(self):
         """Verify synchronous single-frame ingestion and YOLO inference."""
-        frame_bytes = video_stream.get_camera_frame("CAM-01")
-        result = video_stream.process_single_frame("CAM-01", frame_bytes, self.db, self.camera)
+        with patch.dict(os.environ, {"IBVAP_ENV": "development", "IBVAP_ENABLE_SIMULATION": "true"}):
+            frame_bytes = video_stream.get_camera_frame("CAM-01")
+            result = video_stream.process_single_frame("CAM-01", frame_bytes, self.db, self.camera)
 
         self.assertEqual(result["cam_id"], "CAM-01")
         self.assertIn("detections", result)
