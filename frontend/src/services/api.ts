@@ -32,19 +32,32 @@ const resolveApiBase = (): string => {
 
 const API_BASE = resolveApiBase();
 
-export async function request(url: string, options: RequestInit = {}): Promise<Response> {
+export async function request(url: string, options: RequestInit = {}, timeoutMs?: number): Promise<Response> {
   const controller = new AbortController();
-  const timeout = /\/auth\/|\/ai\//.test(url) ? 60000 : 15000;
+  const externalSignal = options.signal;
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', () => controller.abort(), { once: true });
+    }
+  }
+  const defaultTimeout = /\/auth\/|\/ai\/|\/watchlist|\/process-frame|\/onboard-test|\/backup|\/ledger/.test(url)
+    ? 90000
+    : 45000;
+  const timeout = timeoutMs ?? defaultTimeout;
   const timer = window.setTimeout(() => controller.abort(), timeout);
   try {
-    const res = await fetch(url, { ...options, signal: options.signal ?? controller.signal });
+    const res = await fetch(url, { ...options, signal: controller.signal });
     if (res.status === 401) {
       const bearer = new Headers(options.headers).get('Authorization');
       if (bearer) window.dispatchEvent(new CustomEvent('ibvap:unauthorized', { detail: bearer }));
     }
     return res;
   } catch (error) {
-    if (controller.signal.aborted) throw new Error('Server timed out. It may be starting up. Please retry shortly.');
+    if (controller.signal.aborted && !externalSignal?.aborted) {
+      throw new Error('Server timed out. It may be starting up. Please retry shortly.');
+    }
     if (error instanceof TypeError) throw new Error('Cannot reach the server. Check your connection and retry.');
     throw error;
   } finally {
@@ -1099,22 +1112,19 @@ export const api = {
     if (token) headers['Authorization'] = `Bearer ${token}`;
     const formData = new FormData();
     formData.append('file', file);
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timeoutId = controller ? setTimeout(() => controller.abort(), 9000) : null;
-    try {
-      const res = await request(`${API_BASE}${WATCHLIST_API_PATH}/${encodeURIComponent(siteId)}/watchlist/match`, {
+    const res = await request(
+      `${API_BASE}${WATCHLIST_API_PATH}/${encodeURIComponent(siteId)}/watchlist/match`,
+      {
         method: 'POST',
         headers,
         body: formData,
-        signal: controller?.signal,
-      });
-      if (!res.ok) {
-        throw new Error(`Watchlist match failed (HTTP ${res.status})`);
-      }
-      return res.json();
-    } finally {
-      if (timeoutId !== null) clearTimeout(timeoutId);
+      },
+      25000
+    );
+    if (!res.ok) {
+      throw new Error(`Watchlist match failed (HTTP ${res.status})`);
     }
+    return res.json();
   },
 
   // Short aliases keep the client vocabulary convenient for callers while the
@@ -1217,7 +1227,11 @@ export const api = {
   async getCameraDetections(camId: string, token?: string): Promise<CameraDetectionsResponse> {
     const headers: Record<string, string> = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
-    const res = await request(`${API_BASE}/api/cameras/${encodeURIComponent(camId)}/detections`, { headers });
+    const res = await request(
+      `${API_BASE}/api/cameras/${encodeURIComponent(camId)}/detections`,
+      { headers },
+      10000
+    );
     if (!res.ok) throw new Error('Failed to fetch camera detections');
     return res.json();
   },

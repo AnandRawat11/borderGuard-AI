@@ -4,7 +4,6 @@ from pathlib import Path
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, event, inspect as sqlalchemy_inspect, text
 from sqlalchemy.orm import sessionmaker, declarative_base
-from sqlalchemy.pool import NullPool
 
 _BACKEND_ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
 if _BACKEND_ENV_PATH.exists():
@@ -50,7 +49,11 @@ elif ".pooler.supabase.com" in DATABASE_URL or ":6543" in DATABASE_URL:
         DATABASE_URL,
         hide_parameters=True,
         connect_args={"connect_timeout": 10},
-        poolclass=NullPool,
+        pool_size=2,
+        max_overflow=3,
+        pool_timeout=10,
+        pool_pre_ping=True,
+        pool_recycle=180,
     )
 else:
     engine = create_engine(
